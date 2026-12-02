@@ -32,7 +32,7 @@ There are **28 commands**.
 | `stt_load` | `id` | `()` | Loads one model into memory now (Settings > Load, after a confirmation dialog); resolves when loaded, emits `models://changed`. |
 | `stt_unload` | `id` | `()` | Frees a loaded model's memory (Settings > Unload, after a confirmation dialog). Files are never touched. |
 | `models_add_own` | `dir` | `ModelEntry` | Adds a model folder the user picked ("Add your own model"): validated with `engine::detect`, stored in `Settings.userModels`, linked in place (never copied or deleted). Error `invalid` with the reason when the folder is not a supported model. |
-| `models_list` | — | `ModelEntry[]` | The three catalog models, then every Whisper folder found in the models folder (`custom: true`, id `custom:<path>`). |
+| `models_list` | — | `ModelEntry[]` | The five catalog models (four Whisper, Moonshine base Arabic; `kind` says which), then every other model folder found in the models folder (`custom: true`, id `custom:<path>`). |
 | `models_download` | `ids: string[]` | `()` | Queues catalog models; progress on `models://download`. Only called after the user pressed Download. |
 | `models_cancel` | `id: string` | `()` | |
 | `models_set_dir` | `dir?: string` | `string` | Existing absolute folder, or empty for the app's own folder. Refused during a download or recording. Unloads the recognizer, resets `model`, saves `modelsDir`. Nothing is moved or copied. Returns the folder now in use. |

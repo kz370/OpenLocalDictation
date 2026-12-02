@@ -275,7 +275,7 @@ pub fn models_list(state: State<'_, AppState>) -> Vec<ModelEntry> {
             downloading: downloading.contains_key(m.id),
             custom: false,
             path: None,
-            kind: "Whisper".into(),
+            kind: m.kind.into(),
         })
         .collect();
     // Whisper models already in the folder (put there by the user or another app).

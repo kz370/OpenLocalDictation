@@ -9,7 +9,7 @@ import { Card, Row } from "../../components/layout";
 import { RowMenu } from "../../components/RowMenu";
 import { deviceLabel, percent, resolveActiveModel, shortModel, useLoadedModels, type Update } from "./shared";
 
-/** The Whisper models: pick one, load it, or download it. The app never deletes models. */
+/** The catalog models (Whisper, Moonshine): pick one, load it, or download it. The app never deletes models. */
 function ModelCard({ settings, update }: { settings: Settings; update: Update }) {
   const [models, setModels] = useState<ModelEntry[] | null>(null);
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({});
@@ -110,7 +110,7 @@ function ModelCard({ settings, update }: { settings: Settings; update: Update })
   return (
     <Card title="Speech model" icon={<Brain size={16} />}>
       <p className="row-hint" style={{ margin: "10px 0 4px" }}>
-        Whisper runs on this PC; your voice never leaves it. Downloads are checked with SHA-256.
+        Speech models run on this PC; your voice never leaves it. Downloads are checked with SHA-256.
       </p>
       {models !== null && installed.length === 0 && (
         <div className="notice warn" style={{ margin: "8px 0" }}>
@@ -268,7 +268,6 @@ function ModelCard({ settings, update }: { settings: Settings; update: Update })
               <span className="row-label-text">
                 Your own model
                 <span className="row-hint">Any sherpa-onnx model folder (Whisper, Moonshine, transducer, NeMo, SenseVoice…). Used where it is, never copied or deleted.</span>
-                <span className="row-hint">For Arabic only, “sherpa-onnx-moonshine-base-ar-quantized” (about 120 MB) is much smaller than a large Whisper.</span>
               </span>
             </div>
             <div className="folder-actions">

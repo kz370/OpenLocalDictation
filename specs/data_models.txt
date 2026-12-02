@@ -3,7 +3,7 @@ DATA MODELS — Open Local Dictation v0.1.0
 All wire types are camelCase JSON. Rust definitions are in src-tauri/src, TypeScript mirrors in src/types.ts.
 
 Settings (settings.rs, stored in <data>\settings.json; unknown/missing fields fall back to defaults; sanitize() runs on load and save)
-  model                string   ""                      "" = best available; else a catalog id (whisper-tiny|base|small) or "custom:<folder path>"
+  model                string   ""                      "" = best available; else a catalog id (whisper-tiny|base|small|turbo, moonshine-base-ar) or "custom:<folder path>"
   modelsDir            string   ""                      "" = <data>\models; set only by models_set_dir
   device               string   "gpu"                   "gpu" | "cpu"; GPU only takes effect once the CUDA pack is installed and the app restarted
   language             string   "auto"                  "auto" or a Whisper language code (lower case)
@@ -70,7 +70,7 @@ Catalog (models.rs, CATALOG; HF = https://huggingface.co/csukuangfj)
 On-disk layout
   <models root>/stt/<catalog id>/{encoder.int8.onnx, decoder.int8.onnx, tokens.txt, .complete}   (root named "stt" -> <root>/<id>)
   <models root>/<any folder>/ or <models root>/stt/<any folder>/ holding encoder*.onnx + decoder*.onnx + *tokens.txt and NO file with "joiner" in its name  ->  custom model
-  A catalog id counts as installed when its folder has .complete OR looks like a valid Whisper folder (either layout)
+  A catalog id counts as installed when its folder has .complete OR looks like a valid folder of the model's family (Whisper or Moonshine, either layout)
   <data>\vad\silero_vad.onnx           embedded in the exe (629 KB), written on start
   <data>\settings.json
   <data>\gpu\cuda-1.13.8\*.dll         CUDA pack + a copy of the exe; <data>\gpu\launcher (path of the installed exe); <data>\gpu\starting (crash guard)
@@ -79,7 +79,7 @@ On-disk layout
 
 Model selection (ModelStore::resolve)
   1) settings.model if it is an installed catalog id   2) a custom model with that id
-  3) the largest installed catalog model (small > base > tiny)   4) the first custom model (alphabetical)
+  3) the largest installed Whisper catalog model (turbo > small > base > tiny; Moonshine only if no Whisper is installed)   4) the first custom model (alphabetical)
 
 CUDA pack (gpu.rs)
   PACK_VERSION 1.13.8 (must equal the sherpa-onnx crate version). Required files: onnxruntime.dll, onnxruntime_providers_cuda.dll,

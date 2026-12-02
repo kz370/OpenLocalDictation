@@ -1,4 +1,4 @@
-//! The three Whisper models (tiny, base, small), their consented downloads
+//! The catalog models (four Whisper sizes and the Arabic Moonshine), their consented downloads
 //! with SHA-256 verification, and the Silero VAD that ships inside the exe.
 
 use crate::errors::{AppError, AppResult};
@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 const COMPLETE_MARKER: &str = ".complete";
 /// Silero VAD ships inside the exe (~630 KB) instead of being downloaded.
 const BUNDLED_VAD: &[u8] = include_bytes!("../assets/silero_vad.onnx");
-const HF: &str = "https://huggingface.co/csukuangfj";
+const HF: &str = "https://huggingface.co";
 const TOKENS_SHA: &str = "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126";
 
 pub struct RemoteFile {
@@ -27,6 +27,9 @@ pub struct CatalogModel {
     pub id: &'static str,
     pub name: &'static str,
     pub blurb: &'static str,
+    /// Model family label, as `Kind::label` prints it: "Whisper", "Moonshine".
+    pub kind: &'static str,
+    /// Hugging Face `owner/name`.
     pub repo: &'static str,
     pub prefix: &'static str,
     pub files: &'static [RemoteFile],
@@ -54,13 +57,15 @@ const fn tokens() -> RemoteFile {
     }
 }
 
-/// Smallest first. Quality and cost both rise with the size.
+/// Whisper models smallest first (quality and cost both rise with the size),
+/// then the other families.
 pub static CATALOG: &[CatalogModel] = &[
     CatalogModel {
         id: "whisper-tiny",
         name: "Whisper tiny",
         blurb: "Fastest, lowest accuracy. Fine for short English phrases.",
-        repo: "sherpa-onnx-whisper-tiny",
+        kind: "Whisper",
+        repo: "csukuangfj/sherpa-onnx-whisper-tiny",
         prefix: "tiny",
         files: &[
             RemoteFile {
@@ -82,7 +87,8 @@ pub static CATALOG: &[CatalogModel] = &[
         id: "whisper-base",
         name: "Whisper base",
         blurb: "Good balance of speed and accuracy on a CPU.",
-        repo: "sherpa-onnx-whisper-base",
+        kind: "Whisper",
+        repo: "csukuangfj/sherpa-onnx-whisper-base",
         prefix: "base",
         files: &[
             RemoteFile {
@@ -104,7 +110,8 @@ pub static CATALOG: &[CatalogModel] = &[
         id: "whisper-small",
         name: "Whisper small",
         blurb: "Best accuracy, including Arabic and German. Best on a GPU.",
-        repo: "sherpa-onnx-whisper-small",
+        kind: "Whisper",
+        repo: "csukuangfj/sherpa-onnx-whisper-small",
         prefix: "small",
         files: &[
             RemoteFile {
@@ -126,7 +133,8 @@ pub static CATALOG: &[CatalogModel] = &[
         id: "whisper-turbo",
         name: "Whisper large-v3 turbo",
         blurb: "Near large-v3 accuracy at a fraction of the decoding cost. Best on a GPU.",
-        repo: "sherpa-onnx-whisper-turbo",
+        kind: "Whisper",
+        repo: "csukuangfj/sherpa-onnx-whisper-turbo",
         prefix: "turbo",
         files: &[
             RemoteFile {
@@ -142,6 +150,34 @@ pub static CATALOG: &[CatalogModel] = &[
                 size_bytes: 361_080_764,
             },
             tokens(),
+        ],
+    },
+    CatalogModel {
+        id: "moonshine-base-ar",
+        name: "Moonshine base Arabic",
+        blurb: "Arabic only and much smaller than a large Whisper. Runs on the CPU.",
+        kind: "Moonshine",
+        repo: "csukuangfj2/sherpa-onnx-moonshine-base-ar-quantized-2026-02-27",
+        prefix: "",
+        files: &[
+            RemoteFile {
+                name: "encoder_model.ort",
+                dest: "encoder_model.ort",
+                sha256: "68e50ebe0317ce909f098044a5dda2a76e6b86dc882829a317771fbafc5826ae",
+                size_bytes: 31_326_824,
+            },
+            RemoteFile {
+                name: "decoder_model_merged.ort",
+                dest: "decoder_model_merged.ort",
+                sha256: "8f272cb50818e28ad86bbffc21e1450a4d57155e95f099ca6a236f38f4d9eafb",
+                size_bytes: 109_424_552,
+            },
+            RemoteFile {
+                name: "tokens.txt",
+                dest: "tokens.txt",
+                sha256: "c6f23f66cc18f2c687510f825ed867c57341a54560da9f191fc9e928b5dfeba7",
+                size_bytes: 549_350,
+            },
         ],
     },
 ];
@@ -248,12 +284,14 @@ impl ModelStore {
     }
 
     /// Where a catalog model is installed, if it is: either layout counts, and
-    /// so does a folder with the right Whisper files that another app put there.
+    /// so does a folder with the right files of the model's family that another
+    /// app put there.
     pub fn installed_dir(&self, id: &str) -> Option<PathBuf> {
         let root = self.root();
+        let kind = find(id)?.kind;
         [root.join("stt").join(id), root.join(id)]
             .into_iter()
-            .find(|d| d.join(COMPLETE_MARKER).is_file() || is_whisper_folder(d))
+            .find(|d| d.join(COMPLETE_MARKER).is_file() || is_family_folder(d, kind))
     }
 
     pub fn is_installed(&self, id: &str) -> bool {
@@ -341,7 +379,14 @@ impl ModelStore {
                 dir: c.dir.clone(),
             });
         }
-        if let Some(id) = self.installed_ids().last() {
+        // The largest Whisper first: the other families are language-specific.
+        let installed = self.installed_ids();
+        let best = installed
+            .iter()
+            .rev()
+            .find(|id| find(id).is_some_and(|m| m.kind == "Whisper"))
+            .or(installed.last());
+        if let Some(id) = best {
             let m = find(id)?;
             return Some(Resolved {
                 id: m.id.into(),
@@ -476,10 +521,10 @@ impl ModelStore {
     }
 }
 
-/// True for a folder holding Whisper files (encoder + decoder + tokens, no
-/// joiner, which would make it a transducer this app cannot run).
-fn is_whisper_folder(dir: &Path) -> bool {
-    crate::stt::engine::detect(dir).is_some_and(|f| f.kind == crate::stt::engine::Kind::Whisper)
+/// True for a folder whose files are those of the given family ("Whisper",
+/// "Moonshine"): a Whisper folder is encoder + decoder + tokens with no joiner.
+fn is_family_folder(dir: &Path, kind: &str) -> bool {
+    crate::stt::engine::detect(dir).is_some_and(|f| f.kind.label() == kind)
 }
 
 /// Joins a plain file name onto `root`, rejecting anything that could escape it.
@@ -537,13 +582,18 @@ mod tests {
 
     #[test]
     fn catalog_is_consistent() {
-        assert_eq!(CATALOG.len(), 4);
+        assert_eq!(CATALOG.len(), 5);
         for m in CATALOG {
             for f in m.files {
                 assert_eq!(f.sha256.len(), 64);
             }
             assert!(m.url(&m.files[0]).starts_with("https://huggingface.co/"));
         }
+        let moon = find("moonshine-base-ar").unwrap();
+        assert_eq!(
+            moon.url(&moon.files[1]),
+            "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ar-quantized-2026-02-27/resolve/main/decoder_model_merged.ort"
+        );
         let tiny = find("whisper-tiny").unwrap();
         assert_eq!(
             tiny.url(&tiny.files[2]),
@@ -563,6 +613,33 @@ mod tests {
         assert_eq!(store.resolve("").unwrap().id, "whisper-base");
         assert_eq!(store.resolve("whisper-tiny").unwrap().id, "whisper-tiny");
         assert_eq!(store.resolve("whisper-small").unwrap().id, "whisper-base");
+    }
+
+    #[test]
+    fn moonshine_is_a_catalog_model_but_not_the_default_pick() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path().to_path_buf());
+        for id in ["whisper-tiny", "moonshine-base-ar"] {
+            std::fs::create_dir_all(store.model_dir(id)).unwrap();
+            std::fs::write(store.model_dir(id).join(COMPLETE_MARKER), b"1").unwrap();
+        }
+        assert_eq!(
+            store.resolve("moonshine-base-ar").unwrap().id,
+            "moonshine-base-ar"
+        );
+        assert_eq!(store.resolve("").unwrap().id, "whisper-tiny");
+        // A folder with the Moonshine files counts as installed without a marker.
+        let d = store.model_dir("moonshine-base-ar");
+        std::fs::remove_file(d.join(COMPLETE_MARKER)).unwrap();
+        assert!(!store.is_installed("moonshine-base-ar"));
+        for f in [
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            "tokens.txt",
+        ] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        assert!(store.is_installed("moonshine-base-ar"));
     }
 
     #[test]

@@ -17,10 +17,10 @@ lib.rs             :: hide_overlay_later, retract_live_typed, retract_in_backgro
 state.rs           :: AppState, AppPaths, ReviewPending — shared state (settings, models, stt, voice, hardware, downloads, dictation flags, live typer, review, target hwnd).
 errors.rs          :: AppError (+ code()), AppResult — wire form {code, detail}.
 settings.rs        :: Settings, SettingsStore{load,get,update}, read, write_device — settings.json with sanitize().
-models.rs          :: CATALOG, CatalogModel, RemoteFile, find, ModelStore{set_user_dirs,custom_models} — four Whisper models (tiny, base, small, large-v3 turbo) with pinned SHA-256; any other model is the user's own (found in the models folder or added by hand) and is listed as a custom model.
+models.rs          :: CATALOG, CatalogModel, RemoteFile, find, ModelStore{set_user_dirs,custom_models} — five models (Whisper tiny, base, small, large-v3 turbo; Moonshine base Arabic, `.ort`, CPU only) with a `kind` and pinned SHA-256, each downloaded file by file from its Hugging Face `owner/name` repo; any other model is the user's own (found in the models folder or added by hand) and is listed as a custom model.
 models.rs          :: ModelStore{new,with_vad_dir,root,set_root,model_dir,installed_dir,is_installed,installed_ids,custom_models,resolve,install_bundled_vad,install} — folder handling, detection, consented download.
 models.rs          :: Resolved, CustomModel, ModelEntry, DownloadProgress — result and wire types.
-models.rs          :: is_whisper_folder, safe_join, extract_tar_bz2 — Whisper-folder test, path-traversal guard, bz2 extraction for the GPU pack.
+models.rs          :: is_family_folder, safe_join, extract_tar_bz2 — model-family folder test, path-traversal guard, bz2 extraction for the GPU pack.
 gpu.rs             :: activate_early, activate, stage_executable, supervise (debug) — relaunch from the CUDA pack folder; crash guard.
 gpu.rs             :: is_enabled, set_enabled, is_installed, status, GpuStatus, GpuProgress — pack state and the CPU/GPU flag (settings.json).
 gpu.rs             :: install, reuse_pack, reusable, main_app_pack, extract_zip_libraries, flatten_libraries — download pack parts or link Open Local Assistant's pack.
