@@ -130,6 +130,13 @@ pub struct AppInfo {
     pub default_models_dir: String,
 }
 
+/// The microphone's usability right now (the overlay asks once when it opens;
+/// later changes arrive on `mic://status`).
+#[tauri::command]
+pub fn mic_status(state: State<'_, AppState>) -> crate::mic::MicStatus {
+    crate::mic::check(state.settings.get().microphone.as_deref())
+}
+
 #[tauri::command]
 pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     AppInfo {

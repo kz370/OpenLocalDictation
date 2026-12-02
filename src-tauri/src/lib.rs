@@ -544,6 +544,7 @@ pub fn run() {
             commands::shortcut_errors,
             commands::shortcuts_capture,
             commands::app_info,
+            commands::mic_status,
             commands::open_logs,
             commands::audio_inputs,
             commands::mic_test_start,

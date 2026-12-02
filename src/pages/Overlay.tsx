@@ -5,7 +5,7 @@ import { ipc, on } from "../ipc";
 import { KNOWN_LANGUAGES } from "../knownLanguages";
 import { useSettings } from "../settingsStore";
 import { errorMessage, t } from "../strings";
-import type { DictationStateEvent, DictationTargetEvent, VoiceEvent } from "../types";
+import type { DictationStateEvent, DictationTargetEvent, MicStatus, VoiceEvent } from "../types";
 import { textDir } from "../components/controls";
 import { VoiceBars } from "../components/VoiceBars";
 import { TooltipLayer } from "../components/Tooltip";
@@ -500,6 +500,13 @@ function PillMenu(props: {
  *  as editable text until you insert or discard it. */
 export function Overlay() {
   const [state, setState] = useState<DictationStateEvent["state"]>("idle");
+  // Muted, unplugged or blocked: the idle pill must not say "Ready".
+  const [micStatus, setMicStatus] = useState<MicStatus>("ok");
+  useEffect(() => {
+    void ipc.micStatus().then(setMicStatus).catch(quiet);
+    const sub = on<MicStatus>("mic://status", setMicStatus);
+    return () => void sub.then((u) => u());
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [draft, setDraft] = useState("");
@@ -901,7 +908,7 @@ export function Overlay() {
   switch (state) {
     case "idle":
       icon = <MicBtn live={false} onClick={micClick} drag={drag} closeHint={bubble} />;
-      label = t("overlay.idle");
+      label = micStatus === "muted" ? t("overlay.micMuted") : micStatus === "missing" ? t("overlay.micMissing") : micStatus === "blocked" ? t("overlay.micBlocked") : t("overlay.idle");
       break;
     case "transcribing":
       icon = <span className="spinner" />;
@@ -1208,7 +1215,7 @@ export function Overlay() {
         editorBody      ) : miniView ? null : (
         <>
           <div className={`overlay-text${text ? "" : " empty"}`} ref={textRef} dir={text ? textDir(text) : "auto"}>
-            {text || (idle ? t("overlay.idleHint", { keys: prettyAccelerator(shortcut) }) : t("overlay.speakNow"))}
+            {text || (idle ? (micStatus !== "ok" ? errorMessage(`mic_${micStatus}`) : t("overlay.idleHint", { keys: prettyAccelerator(shortcut) })) : t("overlay.speakNow"))}
           </div>
           {listening && (
             <div className="overlay-actions">

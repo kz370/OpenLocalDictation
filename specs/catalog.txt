@@ -33,6 +33,7 @@ lib.rs             :: emit_state, start_taskbar_widget, taskbar_click, set_langu
 window.rs          :: taskbar_anchor, anchored_geometry, focus_overlay, hide_idle_overlay - pill placement above the taskbar button (event overlay://anchor).
 commands.rs        :: color_profiles, taskbar_set_languages, taskbar_widget_status, taskbar_widget_reset_position, overlay_hide_idle.
 mic.rs             :: MicStatus, check - is there a usable microphone: the chosen (else default) capture endpoint is active and not muted (IMMDevice / IAudioEndpointVolume), and Windows' microphone privacy switches do not say Deny.
+commands.rs        :: mic_status - the microphone's usability now (mic::check); the overlay shows it instead of "Ready" when not ok.
 lib.rs             :: start_mic_watch - 2 s thread; on a change drives taskbar::set_mic_ok, tray::set_mic_status and the mic://status event.
 shortcuts.rs       :: start_dictation refuses to start without a usable microphone (error mic_missing / mic_muted / mic_blocked shown in the overlay).
 tray.rs            :: set_mic_status, tint_red, set_profile, refresh_icon, profile_icon - red tray icon and tooltip while the microphone is not usable, otherwise the app icon in the color profile.

@@ -44,8 +44,8 @@ stt::SttService::with_recognizer | calls | gpu::provider
 stt::engine::create | calls | gpu::mark_healthy
 models::ModelStore::resolve | calls | models::ModelStore::installed_dir
 models::ModelStore::resolve | calls | models::ModelStore::custom_models
-models::ModelStore::custom_models | calls | models::is_whisper_folder
-models::is_whisper_folder | calls | stt::engine::detect
+models::ModelStore::custom_models | calls | models::is_family_folder
+models::is_family_folder | calls | stt::engine::detect
 models::ModelStore::install | calls | models::safe_join
 gpu::is_enabled | reads | settings::read
 gpu::set_enabled | calls | settings::write_device
@@ -101,8 +101,8 @@ src/main.tsx | renders | src/pages/Overlay.tsx
 src/main.tsx | renders | src/pages/Settings.tsx
 src/main.tsx | calls | src/settingsStore.ts
 src/pages/Overlay.tsx | calls | src/ipc.ts
-src/pages/Overlay.tsx | calls | taskbar_set_languages
-src/pages/Overlay.tsx | listens | dictation://state, dictation://target, dictation://review-shortcut, voice://event, overlay://idle, overlay://anchor, overlay://widget-hover, overlay://tray-open
+src/pages/Overlay.tsx | calls | taskbar_set_languages, mic_status
+src/pages/Overlay.tsx | listens | dictation://state, dictation://target, dictation://review-shortcut, voice://event, overlay://idle, overlay://anchor, overlay://widget-hover, overlay://tray-open, mic://status
 src/pages/Overlay.tsx | depends_on | src/knownLanguages.ts
 commands::dictation_overlay_card | calls | window::set_overlay_card
 commands::overlay_fit_width | calls | window::resize_overlay_mini

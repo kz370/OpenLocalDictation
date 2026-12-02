@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ColorProfile } from "./profiles";
-import type { AppErrorPayload, AppInfo, AudioDevice, GpuStatus, LoadedModel, ModelEntry, Settings, TaskbarStatus } from "./types";
+import type { AppErrorPayload, AppInfo, AudioDevice, GpuStatus, LoadedModel, MicStatus, ModelEntry, Settings, TaskbarStatus } from "./types";
 
 export function isAppError(e: unknown): e is AppErrorPayload {
   return typeof e === "object" && e !== null && "code" in e && "detail" in e;
@@ -21,6 +21,7 @@ export const ipc = {
   shortcutErrors: () => invoke<string[]>("shortcut_errors"),
   shortcutsCapture: (capturing: boolean, reviewShortcuts?: boolean) => invoke<void>("shortcuts_capture", { capturing, reviewShortcuts: reviewShortcuts ?? false }),
   appInfo: () => invoke<AppInfo>("app_info"),
+  micStatus: () => invoke<MicStatus>("mic_status"),
   openLogs: () => invoke<void>("open_logs"),
   audioInputs: () => invoke<AudioDevice[]>("audio_inputs"),
   micTestStart: () => invoke<void>("mic_test_start"),

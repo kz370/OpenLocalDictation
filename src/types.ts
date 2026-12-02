@@ -67,6 +67,9 @@ export interface TaskbarStatus {
   reason: string | null;
 }
 
+/** Is there a usable microphone: on, plugged in and allowed. */
+export type MicStatus = "ok" | "muted" | "missing" | "blocked";
+
 export interface AppInfo {
   version: string;
   paths: { dataDir: string; logsDir: string };
