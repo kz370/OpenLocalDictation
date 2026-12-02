@@ -1,11 +1,11 @@
 use crate::state::AppState;
 use crate::window;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let title = MenuItem::with_id(app, "title", "Open Local Dictation", false, None::<&str>)?;
     let dictate = MenuItem::with_id(app, "dictate", "Show dictation window", true, None::<&str>)?;
     let close = MenuItem::with_id(app, "close", "Hide dictation window", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
@@ -13,7 +13,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &title,
             &dictate,
             &close,
             &PredefinedMenuItem::separator(app)?,
@@ -28,7 +27,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "dictate" => window::show_idle_overlay(app),
+            "dictate" => window::open_overlay_from_tray(app),
             "close" => {
                 // Same as the overlay's X: unpin, then it goes away (a running dictation is left alone).
                 let state = app.state::<AppState>();
@@ -50,7 +49,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                window::show_idle_overlay(tray.app_handle());
+                window::open_overlay_from_tray(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -92,21 +91,69 @@ fn tint_red(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Shows the microphone's state on the tray icon: red, with the problem in the
-/// tooltip, while there is no usable microphone; the normal icon otherwise.
-pub fn set_mic_status(app: &AppHandle, status: crate::mic::MicStatus) {
+static MIC_OK: AtomicBool = AtomicBool::new(true);
+/// The color profile's index in `profile::PROFILES`.
+static PROFILE: AtomicUsize = AtomicUsize::new(0);
+
+/// The app icon in the color profile's color (never red): the icon of the
+/// app's windows, which is what the Windows taskbar and Alt+Tab show.
+pub fn profile_icon(app: &AppHandle) -> Option<tauri::image::Image<'static>> {
+    let normal = app.default_window_icon()?;
+    let rgba = match crate::profile::PROFILES[PROFILE.load(Ordering::Relaxed)].tray {
+        Some(tint) => crate::profile::tint_icon(normal.rgba(), tint),
+        None => normal.rgba().to_vec(),
+    };
+    Some(tauri::image::Image::new_owned(
+        rgba,
+        normal.width(),
+        normal.height(),
+    ))
+}
+
+/// Sets the tray icon: red while there is no usable microphone (whatever the
+/// color profile), otherwise the app icon in the profile's color. The windows'
+/// icons follow the profile too (they stay the profile's color: red is the
+/// microphone alert of the tray icon and the taskbar button).
+fn refresh_icon(app: &AppHandle) {
+    for w in app.webview_windows().values() {
+        if let Some(icon) = profile_icon(app) {
+            let _ = w.set_icon(icon);
+        }
+    }
     let Some(tray) = app.tray_by_id("main") else {
         return;
     };
     let Some(normal) = app.default_window_icon() else {
         return;
     };
-    let icon = if status.is_ok() {
-        normal.clone()
+    let icon = if MIC_OK.load(Ordering::Relaxed) {
+        profile_icon(app)
     } else {
-        tauri::image::Image::new_owned(tint_red(normal.rgba()), normal.width(), normal.height())
+        Some(tauri::image::Image::new_owned(
+            tint_red(normal.rgba()),
+            normal.width(),
+            normal.height(),
+        ))
     };
-    let _ = tray.set_icon(Some(icon));
+    let _ = tray.set_icon(icon);
+}
+
+/// Sets the color profile (`profile::PROFILES` id) the tray icon is drawn in.
+pub fn set_profile(app: &AppHandle, id: &str) {
+    let next = crate::profile::index(id);
+    if PROFILE.swap(next, Ordering::Relaxed) != next {
+        refresh_icon(app);
+    }
+}
+
+/// Shows the microphone's state on the tray icon: red, with the problem in the
+/// tooltip, while there is no usable microphone; the normal icon otherwise.
+pub fn set_mic_status(app: &AppHandle, status: crate::mic::MicStatus) {
+    let Some(tray) = app.tray_by_id("main") else {
+        return;
+    };
+    MIC_OK.store(status.is_ok(), Ordering::Relaxed);
+    refresh_icon(app);
     let tip = match status.problem() {
         Some(p) => format!("Open Local Dictation - {p}"),
         None => "Open Local Dictation".to_string(),

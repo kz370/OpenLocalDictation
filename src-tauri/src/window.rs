@@ -13,8 +13,11 @@ pub const SETTINGS: &str = "settings";
 pub const OVERLAY: &str = "overlay";
 
 /// Logical size of the settings window; it never changes.
-const SETTINGS_W: f64 = 780.0;
-const SETTINGS_H: f64 = 656.0;
+const SETTINGS_W: f64 = 920.0;
+const SETTINGS_H: f64 = 660.0;
+/// The settings window can be resized, but not below what the sidebar and a card need.
+const SETTINGS_MIN_W: f64 = 820.0;
+const SETTINGS_MIN_H: f64 = 560.0;
 
 static SUPPRESS_UNTIL: AtomicU64 = AtomicU64::new(0);
 
@@ -73,24 +76,42 @@ pub fn ensure_settings(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         WebviewUrl::App("index.html#/settings".into()),
     )
     .title("Open Local Dictation")
-    // Fixed size and no system frame: the page draws its own title bar.
+    // No system frame: the page draws its own title bar.
     .inner_size(SETTINGS_W, SETTINGS_H)
-    .resizable(false)
-    .maximizable(false)
+    .min_inner_size(SETTINGS_MIN_W, SETTINGS_MIN_H)
+    .resizable(true)
+    .maximizable(true)
     .decorations(false)
     .center()
     .visible(false)
     .build()?;
+    // The window's icon (Windows taskbar, Alt+Tab) is in the accent color.
+    if let Some(icon) = crate::tray::profile_icon(app) {
+        let _ = w.set_icon(icon);
+    }
     // Hide instead of destroying: rebuilding the window can render blank, and
     // a close mid-shortcut-recording must still re-register the hotkey.
     let h = app.clone();
     w.on_window_event(move |e| {
-        if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-            api.prevent_close();
-            crate::shortcuts::register_all(&h);
-            if let Some(w) = h.get_webview_window(SETTINGS) {
-                let _ = w.hide();
+        match e {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                crate::shortcuts::register_all(&h);
+                if let Some(w) = h.get_webview_window(SETTINGS) {
+                    let _ = w.hide();
+                }
             }
+            // The title bar's maximize button shows Maximize or Restore by this.
+            tauri::WindowEvent::Resized(_) => {
+                if let Some(w) = h.get_webview_window(SETTINGS) {
+                    let _ = h.emit_to(
+                        SETTINGS,
+                        "settings://maximized",
+                        w.is_maximized().unwrap_or(false),
+                    );
+                }
+            }
+            _ => {}
         }
     });
     Ok(w)
@@ -463,6 +484,66 @@ fn strip_frame_styles(raw: isize) {
     }
 }
 
+/// Subclass id of `no_frame_proc` on the overlay window.
+#[cfg(windows)]
+const NO_FRAME_SUBCLASS: usize = 0x4F4C_4446;
+
+/// Takes the frame styles off the overlay for good. The window library puts
+/// them back on every style update (showing the window, changing focus), and
+/// any paint before `strip_frame_styles` ran again drew the classic Windows
+/// title bar and border over the whole window for a frame. This vetoes them
+/// as they are set (`WM_STYLECHANGING`), so the window can never have a frame
+/// to draw, whatever order the window calls run in. Runs on the main thread
+/// (a subclass belongs to the window's own thread).
+#[cfg(windows)]
+fn keep_frame_styles_off(raw: isize) {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    if raw == 0 {
+        return;
+    }
+    // SAFETY: plain Win32 calls on the overlay's own window handle, from the
+    // thread that owns it; the subclass proc only rewrites the style struct
+    // Windows hands it and then defers to the next proc.
+    unsafe {
+        let _ = SetWindowSubclass(hwnd_of(raw), Some(no_frame_proc), NO_FRAME_SUBCLASS, 0);
+    }
+    strip_frame_styles(raw);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn no_frame_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWL_STYLE, STYLESTRUCT, WM_STYLECHANGING, WS_CAPTION, WS_EX_CLIENTEDGE,
+        WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    };
+    if msg == WM_STYLECHANGING && lp.0 != 0 {
+        // SAFETY: for WM_STYLECHANGING, lParam points at a STYLESTRUCT the
+        // caller owns for the duration of the message, and it may be changed.
+        let s = unsafe { &mut *(lp.0 as *mut STYLESTRUCT) };
+        let which = wp.0 as i32;
+        if which == GWL_STYLE.0 {
+            let frame =
+                (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
+            s.styleNew = (s.styleNew & !frame) | WS_POPUP.0;
+        } else if which == GWL_EXSTYLE.0 {
+            let edges =
+                (WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE).0;
+            s.styleNew &= !edges;
+        }
+    }
+    // SAFETY: hands the message on to the window's next procedure.
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
 /// Lets the overlay take keyboard focus (review) or not (listening, so the app
 /// being dictated into keeps it). The window library's `set_focusable`
 /// rewrites every window style and redraws the frame, which flashed the
@@ -513,6 +594,10 @@ fn set_overlay_region(app: &AppHandle, w: &WebviewWindow, clip: bool) {
     }
     if clip {
         strip_frame_styles(raw);
+        if WARMING.load(Ordering::SeqCst) {
+            clip_overlay_to_nothing(app);
+            return;
+        }
     }
     let scale = w.scale_factor().unwrap_or(1.0);
     let px = |v: f64| (v * scale).round() as i32;
@@ -712,6 +797,11 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .inner_size(OVERLAY_W, OVERLAY_H + 2.0 * MENU_ROOM)
         .decorations(false)
         .transparent(true)
+        // No GDI surface behind the page (WS_EX_NOREDIRECTIONBITMAP): with
+        // one, each time the window region opened after a show, Windows
+        // presented that surface white for a frame, a white pill flashing
+        // behind the pop-in. The page draws through WebView2 alone.
+        .no_redirection_bitmap(true)
         .shadow(false)
         .resizable(false)
         .always_on_top(true)
@@ -724,6 +814,11 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     // fire a Moved event at some OS-default position, which must not get
     // persisted as if the user had dragged it there.
     suppress_persistence();
+    #[cfg(windows)]
+    {
+        let app2 = app.clone();
+        on_main(app, move || keep_frame_styles_off(overlay_hwnd(&app2)));
+    }
     let h = app.clone();
     let w2 = w.clone();
     w.on_window_event(move |e| {
@@ -783,6 +878,46 @@ fn docked_y(w: &WebviewWindow, x: i32, y: i32) -> Option<i32> {
 /// Shows the dictation overlay at its last dragged spot, or centered near the
 /// bottom without taking focus if it was never dragged (or that spot's
 /// monitor is no longer connected).
+/// True while the overlay is being warmed up (see `warm_up_overlay`): its
+/// region is held empty, whatever the page reports, so nothing can be seen.
+static WARMING: AtomicBool = AtomicBool::new(false);
+/// How long the warm-up keeps the (invisible) window shown, so its page can
+/// load and paint once before the first real show.
+const WARM_UP_MS: u64 = 2500;
+
+/// Shows the overlay once at start-up while clipped to nothing, then hides it.
+/// A window that has never been shown has never painted: its first real show
+/// (the tray click) drew the window's bare frame for a frame, until the page
+/// had painted and sent its shape. After the warm-up the page has painted, so
+/// the first real show looks like every later one. Does nothing when the
+/// overlay is already on screen (pinned) or gets shown meanwhile.
+pub fn warm_up_overlay(app: &AppHandle) {
+    let Ok(w) = create_overlay(app) else { return };
+    let app2 = app.clone();
+    on_main(app, move || {
+        if w.is_visible().unwrap_or(false) {
+            return;
+        }
+        WARMING.store(true, Ordering::SeqCst);
+        // Same order as a real show: no frame styles, an empty region, then show.
+        set_overlay_region(&app2, &w, true);
+        let _ = w.show();
+        set_overlay_region(&app2, &w, true);
+        let (app3, w3) = (app2.clone(), w.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(WARM_UP_MS));
+            let app4 = app3.clone();
+            on_main(&app3, move || {
+                // A real show in the meantime ended the warm-up and owns the window.
+                if WARMING.swap(false, Ordering::SeqCst) {
+                    let _ = w3.hide();
+                    set_overlay_region(&app4, &w3, false);
+                }
+            });
+        });
+    });
+}
+
 pub fn show_overlay(app: &AppHandle) {
     let Ok(w) = create_overlay(app) else { return };
     let app2 = app.clone();
@@ -814,6 +949,9 @@ fn card_on_screen(w: &WebviewWindow, x: i32, y: i32) -> (i32, i32) {
 }
 
 fn show_overlay_now(app: &AppHandle, w: &WebviewWindow) {
+    // A real show takes over from a warm-up that is still running (its window
+    // is shown but clipped to nothing, so it counts as hidden below).
+    let warming = WARMING.swap(false, Ordering::SeqCst);
     let saved = app.state::<AppState>().settings.get();
     suppress_persistence();
     *MENU_RECT.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -851,23 +989,32 @@ fn show_overlay_now(app: &AppHandle, w: &WebviewWindow) {
         }
         let _ = app.emit_to(OVERLAY, "overlay://anchor", serde_json::Value::Null);
     }
-    let was_visible = w.is_visible().unwrap_or(false);
+    let was_visible = !warming && w.is_visible().unwrap_or(false);
     // A zoom-out still playing is cancelled; the page must come back.
     HIDE_TOKEN.fetch_add(1, Ordering::SeqCst);
     let interrupted = HIDE_PENDING.swap(false, Ordering::SeqCst);
-    if anchored.is_some() {
-        // Nothing of the window is visible until the page has sent the pill's
-        // shape (it does so on the anchor event): clip it to nothing *before*
-        // it is shown, or its whole transparent box flashes for a frame.
-        *CARD_RECTS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
+    if was_visible {
+        // Already on screen (the pointer came back to the taskbar button, a
+        // pin or layout change): keep the shapes it shows. Emptying them and
+        // showing again blanked the pill for a frame until the page re-sent
+        // them, a visible flicker.
+        set_overlay_region(app, w, true);
+    } else {
+        if anchored.is_some() {
+            // Nothing of the window is visible until the page has sent the
+            // pill's shape (it does so on the anchor event): clip it to
+            // nothing *before* it is shown, or its whole transparent box
+            // flashes for a frame.
+            *CARD_RECTS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
+        }
+        // Frame styles off and an empty region while the window is shown, so
+        // nothing of a stale layout is painted.
+        set_overlay_region(app, w, true);
+        clip_overlay_to_nothing(app);
+        let _ = w.show();
+        // After showing: the real region.
+        set_overlay_region(app, w, true);
     }
-    // Frame styles off and an empty region while the window is shown: showing
-    // re-adds the styles, and any paint in between draws the title bar.
-    set_overlay_region(app, w, true);
-    clip_overlay_to_nothing(app);
-    let _ = w.show();
-    // After showing: strip the re-added frame styles, then the real region.
-    set_overlay_region(app, w, true);
     if !was_visible || interrupted {
         // The page plays its pop-in; a card that was already on screen stays put.
         let _ = app.emit_to(OVERLAY, "overlay://shown", ());
@@ -928,6 +1075,146 @@ pub fn show_idle_overlay(app: &AppHandle) {
         show_overlay_now(&app2, &w);
         let _ = app2.emit_to(OVERLAY, "overlay://idle", ());
     });
+}
+
+/// The tray's "Show dictation window" entry and a left click on the tray icon.
+/// Without the taskbar button this is `show_idle_overlay`. With it, the idle
+/// page only shows its pill while the button is pointed at, so the pill is
+/// also told to stay open (`overlay://tray-open`) until another window comes
+/// to the front, the tray's "Hide" entry or its X closes it.
+pub fn open_overlay_from_tray(app: &AppHandle) {
+    let Ok(w) = create_overlay(app) else { return };
+    let app2 = app.clone();
+    on_main(app, move || {
+        let state = app2.state::<AppState>();
+        if state.voice.is_active() || state.dictation_busy.load(Ordering::Relaxed) {
+            return;
+        }
+        show_overlay_now(&app2, &w);
+        let _ = app2.emit_to(OVERLAY, "overlay://idle", ());
+        if taskbar_anchor(&app2).is_some() {
+            let _ = app2.emit_to(OVERLAY, "overlay://tray-open", true);
+            tray_pill::arm(&app2, &w);
+        }
+    });
+}
+
+/// Keeps the pill the tray opened above the taskbar button until another
+/// window comes to the front: an `EVENT_SYSTEM_FOREGROUND` WinEvent hook, set
+/// and removed on the main thread, whose message loop delivers its calls.
+#[cfg(windows)]
+mod tray_pill {
+    use super::OVERLAY;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    use tauri::{AppHandle, Emitter, WebviewWindow};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, IsWindowVisible, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
+    };
+
+    /// Foreground changes this soon after the pill opened are the tray menu
+    /// closing, not the user going elsewhere.
+    const GRACE: Duration = Duration::from_millis(400);
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    static HOOK: AtomicIsize = AtomicIsize::new(0);
+    static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+    static ARMED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+    /// Main thread only.
+    pub fn arm(app: &AppHandle, w: &WebviewWindow) {
+        let _ = APP.set(app.clone());
+        OVERLAY_HWND.store(w.hwnd().map_or(0, |h| h.0 as isize), Ordering::SeqCst);
+        *ARMED_AT.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+        if HOOK.load(Ordering::SeqCst) != 0 {
+            return;
+        }
+        // SAFETY: an out-of-context hook with a callback that lives for the
+        // whole program; removed again in `disarm` on this same thread.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(on_foreground),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if hook.is_invalid() {
+            tracing::warn!(
+                "tray pill: could not watch the foreground; it closes with its X or the tray"
+            );
+            return;
+        }
+        HOOK.store(hook.0 as isize, Ordering::SeqCst);
+    }
+
+    /// Main thread only. Stops watching; with `tell`, the page lets the pill go.
+    pub fn disarm(app: &AppHandle, tell: bool) {
+        let hook = HOOK.swap(0, Ordering::SeqCst);
+        if hook == 0 {
+            return;
+        }
+        // SAFETY: the hook `arm` set on this thread.
+        unsafe {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut _));
+        }
+        if tell {
+            let _ = app.emit_to(OVERLAY, "overlay://tray-open", false);
+        }
+    }
+
+    fn class_of(h: HWND) -> String {
+        let mut buf = [0u16; 128];
+        // SAFETY: a plain query into a buffer of the given size.
+        let n = unsafe { GetClassNameW(h, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    unsafe extern "system" fn on_foreground(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        fg: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        let Some(app) = APP.get() else { return };
+        let fresh = ARMED_AT
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|t| t.elapsed() < GRACE);
+        if fresh || fg.0 as isize == OVERLAY_HWND.load(Ordering::SeqCst) {
+            return;
+        }
+        // The taskbar, the tray, a menu, or a hidden helper window (the tray
+        // icon's own) coming to the front is not the user going elsewhere.
+        // SAFETY: a plain query.
+        let visible = unsafe { IsWindowVisible(fg).as_bool() };
+        let class = class_of(fg);
+        if !visible
+            || class.starts_with("Shell_")
+            || class == "#32768"
+            || class == "NotifyIconOverflowWindow"
+            || class == "TopLevelWindowForOverflowXamlIsland"
+        {
+            return;
+        }
+        disarm(app, true);
+    }
+}
+
+#[cfg(not(windows))]
+mod tray_pill {
+    use tauri::{AppHandle, WebviewWindow};
+    pub fn arm(_app: &AppHandle, _w: &WebviewWindow) {}
+    pub fn disarm(_app: &AppHandle, _tell: bool) {}
 }
 
 /// Hides the overlay if nothing is being dictated: the taskbar button's hover
@@ -1056,6 +1343,8 @@ fn hide_overlay_window(app: &AppHandle, w: &WebviewWindow) {
                 return;
             }
             HIDE_PENDING.store(false, Ordering::SeqCst);
+            // A pill the tray kept open is gone with the window.
+            tray_pill::disarm(&app3, false);
             // The page resets itself to a bare idle card now, so the next show starts clean.
             let _ = app3.emit_to(OVERLAY, "overlay://hidden", ());
             let _ = w2.hide();

@@ -10,6 +10,7 @@ pub mod hardware;
 pub mod logging;
 pub mod mic;
 pub mod models;
+pub mod profile;
 pub mod settings;
 pub mod shortcuts;
 pub mod state;
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use stt::session::{VoiceEvent, VoiceSessions};
 use stt::SttService;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
 /// How long the overlay lingers after a dictation ends: a quick glance at
 /// "Inserted", longer for a message that has to be read.
@@ -54,6 +55,7 @@ pub(crate) fn start_taskbar_widget(app: &AppHandle) {
     let status = app.clone();
     taskbar::start(taskbar::Config {
         x: app.state::<AppState>().settings.get().taskbar_widget_x,
+        language: app.state::<AppState>().settings.get().language,
         on_event: Arc::new(move |ev| {
             let app = events.clone();
             match ev {
@@ -66,6 +68,12 @@ pub(crate) fn start_taskbar_widget(app: &AppHandle) {
                 }
                 Event::HoverEnd => {
                     let _ = app.emit("overlay://widget-hover", false);
+                }
+                Event::LanguagePicked(code) => {
+                    // Writes the settings file: not on the widget's thread.
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = set_language(&app, code);
+                    });
                 }
                 Event::Moved(x) => {
                     // Writes a file: not on the widget's thread.
@@ -88,6 +96,25 @@ pub(crate) fn start_taskbar_widget(app: &AppHandle) {
             window::sync_overlay_pin(&status);
         }),
     });
+}
+
+/// Remembers the dictation language and loads its models. Mid-recording the
+/// recognizer is already built, so a running take restarts on the new language.
+pub(crate) fn set_language(app: &AppHandle, language: String) -> Result<(), errors::AppError> {
+    let state = app.state::<AppState>();
+    let saved = state.settings.update(|s| s.language = language)?;
+    let _ = app.emit("settings://changed", &saved);
+    preload_models(app);
+    if state.voice.is_active() {
+        tauri::async_runtime::spawn(retry_dictation(app.clone()));
+    }
+    Ok(())
+}
+
+/// Puts the color profile on the tray icon and the taskbar button.
+fn apply_color_profile(app: &AppHandle, id: &str) {
+    taskbar::set_profile(id);
+    tray::set_profile(app, id);
 }
 
 /// Watches the microphone for the life of the app: when it is unplugged,
@@ -469,9 +496,27 @@ pub fn run() {
             };
             autostart::sync(&handle, start_with_os);
             tray::create(&handle)?;
+            apply_color_profile(
+                &handle,
+                &handle.state::<AppState>().settings.get().color_profile,
+            );
             start_mic_watch(&handle);
             shortcuts::register_all(&handle);
             let _ = window::create_overlay(&handle);
+            // Every settings change passes through this event: the taskbar
+            // button shows the language that is set, the tray icon and the
+            // button the color profile.
+            let changed = handle.clone();
+            handle.listen("settings://changed", move |ev| {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(ev.payload()) {
+                    if let Some(code) = v.get("language").and_then(|l| l.as_str()) {
+                        taskbar::set_language(code);
+                    }
+                    if let Some(id) = v.get("colorProfile").and_then(|p| p.as_str()) {
+                        apply_color_profile(&changed, id);
+                    }
+                }
+            });
             let settings = handle.state::<AppState>().settings.get();
             if settings.taskbar_widget {
                 // A pinned overlay waits for the widget's status: it only shows
@@ -483,6 +528,8 @@ pub fn run() {
             // Pre-create settings hidden: on-demand creation flakes on some
             // machines while startup-created webviews always work.
             let _ = window::ensure_settings(&handle);
+            // Paint the overlay's page once while invisible, so the tray's first click shows no bare frame.
+            window::warm_up_overlay(&handle);
             preload_models(&handle);
             // Nothing to listen with yet: open the settings so a model can be chosen.
             if !ready {
@@ -492,12 +539,16 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
+            commands::color_profiles,
             commands::save_settings,
             commands::shortcut_errors,
             commands::shortcuts_capture,
             commands::app_info,
+            commands::mic_status,
             commands::open_logs,
             commands::audio_inputs,
+            commands::mic_test_start,
+            commands::mic_test_stop,
             commands::models_list,
             commands::stt_loaded,
             commands::stt_load,
@@ -512,6 +563,8 @@ pub fn run() {
             commands::gpu_cancel,
             commands::app_restart,
             commands::settings_minimize,
+            commands::settings_toggle_maximize,
+            commands::settings_is_maximized,
             commands::settings_close,
             commands::dictation_cancel,
             commands::dictation_insert_now,
@@ -531,6 +584,7 @@ pub fn run() {
             commands::dictation_toggle,
             commands::taskbar_widget_status,
             commands::taskbar_widget_reset_position,
+            commands::taskbar_set_languages,
             commands::overlay_hide_idle,
         ])
         .build(tauri::generate_context!())

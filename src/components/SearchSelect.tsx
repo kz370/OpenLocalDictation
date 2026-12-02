@@ -52,12 +52,20 @@ export function SearchSelect(props: { value: string; options: SearchOption[]; on
       position: "fixed",
       insetInlineStart: r.left,
       insetInlineEnd: "auto",
-      width: r.width,
+      // As wide as the longest option (not as wide as the button); the filter box keeps a usable minimum.
+      width: "max-content",
+      minWidth: searchable ? 180 : 0,
+      maxWidth: Math.max(160, Math.min(420, window.innerWidth - r.left - 8)),
       ...(flip ? { top: "auto", bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
     });
     // A fixed menu does not follow its button: close when the page scrolls or resizes.
     const onMove = (e: Event) => {
       if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      // Only when the button really moved: a scroll that leaves it where it is
+      // (the card around it nudging itself as the menu opens) must not close
+      // the menu it just opened, which showed as a click that did nothing.
+      const now = root.current?.getBoundingClientRect();
+      if (now && Math.abs(now.left - r.left) < 1 && Math.abs(now.top - r.top) < 1) return;
       close();
     };
     window.addEventListener("scroll", onMove, true);
@@ -70,7 +78,12 @@ export function SearchSelect(props: { value: string; options: SearchOption[]; on
 
   useEffect(() => setActive(0), [query, open]);
   useEffect(() => {
-    list.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+    // Scrolls the list itself. scrollIntoView would also scroll the cards and pages around the (fixed) menu.
+    const box = list.current;
+    const row = box?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!box || !row) return;
+    if (row.offsetTop < box.scrollTop) box.scrollTop = row.offsetTop;
+    else if (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = row.offsetTop + row.offsetHeight - box.clientHeight;
   }, [active, open]);
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -92,18 +105,23 @@ export function SearchSelect(props: { value: string; options: SearchOption[]; on
   return (
     <div className="ss" ref={root}>
       <button type="button" className="input ss-button" aria-label={props.label} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className="ss-current">{current?.label ?? props.value}</span>
+        <span className="ss-current">
+          <span className="ss-text">{current?.label ?? props.value}</span>
+          {/* Every option, invisible and stacked in the same cell: the button is as wide as the longest one, whichever is picked. */}
+          {props.options.map((o) => (<span key={o.value} className="ss-size" aria-hidden>{o.label}</span>))}
+        </span>
         <ChevronDown size={14} aria-hidden />
       </button>
       {open && (
         <div className="ss-menu" style={place} onKeyDown={onKey} tabIndex={-1} ref={(el) => {
             menuRef.current = el;
-            if (!searchable) el?.focus();
+            // preventScroll: focusing would otherwise scroll the card around the (fixed) menu.
+            if (!searchable) el?.focus({ preventScroll: true });
           }}>
           {searchable && (
           <div className="ss-search">
             <Search size={13} aria-hidden />
-            <input autoFocus value={query} placeholder={props.placeholder ?? "Search…"} aria-label={`${props.label}: search`} onChange={(e) => setQuery(e.target.value)} />
+            <input ref={(el) => { if (el && document.activeElement !== el) el.focus({ preventScroll: true }); }} value={query} placeholder={props.placeholder ?? "Search…"} aria-label={`${props.label}: search`} onChange={(e) => setQuery(e.target.value)} />
           </div>
           )}
           <div className="ss-list" role="listbox" aria-label={props.label} ref={list}>

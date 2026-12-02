@@ -130,6 +130,13 @@ pub struct AppInfo {
     pub default_models_dir: String,
 }
 
+/// The microphone's usability right now (the overlay asks once when it opens;
+/// later changes arrive on `mic://status`).
+#[tauri::command]
+pub fn mic_status(state: State<'_, AppState>) -> crate::mic::MicStatus {
+    crate::mic::check(state.settings.get().microphone.as_deref())
+}
+
 #[tauri::command]
 pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     AppInfo {
@@ -163,6 +170,68 @@ pub async fn audio_inputs() -> CmdResult<Vec<AudioDevice>> {
     tokio::task::spawn_blocking(devices::list_inputs)
         .await
         .map_err(|e| AppError::Audio(e.to_string()))
+}
+
+/// Stop flag of the running microphone test (Home page level meter), if any.
+static MIC_TEST: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+    std::sync::Mutex::new(None);
+
+#[derive(Clone, Serialize)]
+struct MicLevel {
+    value: f32,
+    bands: Vec<f32>,
+}
+
+/// Opens the chosen microphone and emits `mic://level` (meter 0..1 and
+/// spectrum bands, about 20 per second) until `mic_test_stop`. Only levels are
+/// sent; the audio itself is dropped on the spot. Refused while dictating.
+#[tauri::command]
+pub fn mic_test_start(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    use crate::audio::capture::{Capture, CaptureEvent};
+    use std::sync::atomic::Ordering;
+    if state.dictation_busy.load(Ordering::SeqCst) {
+        return Err(AppError::Audio(
+            "dictation is running; the microphone test starts when it ends".into(),
+        ));
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(old) = MIC_TEST.lock().unwrap().replace(stop.clone()) {
+        old.store(true, Ordering::SeqCst);
+    }
+    let device = state.settings.get().microphone;
+    let (mut capture, rx) = match Capture::start(device.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            MIC_TEST.lock().unwrap().take();
+            return Err(e);
+        }
+    };
+    std::thread::Builder::new()
+        .name("mic-test".into())
+        .spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(CaptureEvent::Level(value, bands)) => {
+                        let _ = app.emit("mic://level", MicLevel { value, bands });
+                    }
+                    Ok(CaptureEvent::Samples(_)) => {}
+                    Ok(CaptureEvent::Error(_))
+                    | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+            capture.stop();
+        })
+        .map_err(|e| AppError::Audio(e.to_string()))?;
+    Ok(())
+}
+
+/// Stops the microphone test (idempotent).
+#[tauri::command]
+pub fn mic_test_stop() {
+    if let Some(stop) = MIC_TEST.lock().unwrap().take() {
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +282,7 @@ pub fn models_list(state: State<'_, AppState>) -> Vec<ModelEntry> {
             downloading: downloading.contains_key(m.id),
             custom: false,
             path: None,
-            kind: "Whisper".into(),
+            kind: m.kind.into(),
         })
         .collect();
     // Whisper models already in the folder (put there by the user or another app).
@@ -523,6 +592,29 @@ pub fn settings_minimize(app: AppHandle) {
     }
 }
 
+/// Maximizes the settings window, or puts it back to its size. Returns whether
+/// it is maximized now.
+#[tauri::command]
+pub fn settings_toggle_maximize(app: AppHandle) -> bool {
+    let Some(w) = app.get_webview_window(window::SETTINGS) else {
+        return false;
+    };
+    if w.is_maximized().unwrap_or(false) {
+        let _ = w.unmaximize();
+    } else {
+        let _ = w.maximize();
+    }
+    w.is_maximized().unwrap_or(false)
+}
+
+/// Whether the settings window is maximized (the title bar's button icon).
+#[tauri::command]
+pub fn settings_is_maximized(app: AppHandle) -> bool {
+    app.get_webview_window(window::SETTINGS)
+        .and_then(|w| w.is_maximized().ok())
+        .unwrap_or(false)
+}
+
 /// Closing the settings only hides them; dictation keeps running in the tray.
 #[tauri::command]
 pub fn settings_close(app: AppHandle) {
@@ -715,6 +807,13 @@ pub fn taskbar_widget_status() -> taskbar::Status {
     taskbar::status()
 }
 
+/// The languages the taskbar button's right-click menu lists (code and label),
+/// sent by the overlay page whenever they change.
+#[tauri::command]
+pub fn taskbar_set_languages(items: Vec<taskbar::LangItem>) {
+    taskbar::set_languages(items);
+}
+
 /// Forgets where the taskbar button was put: it goes back to the default
 /// spot beside the notification area, which becomes its position again.
 #[tauri::command]
@@ -730,4 +829,10 @@ pub fn taskbar_widget_reset_position(app: AppHandle, state: State<'_, AppState>)
 #[tauri::command]
 pub fn overlay_hide_idle(app: AppHandle) {
     window::hide_idle_overlay(&app);
+}
+
+/// The color profiles (`profile.rs`), for the pages' accent and app icon.
+#[tauri::command]
+pub fn color_profiles() -> Vec<crate::profile::ProfileInfo> {
+    crate::profile::infos()
 }

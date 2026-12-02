@@ -17,7 +17,9 @@ local-dictation.iss  Inno Setup script
 AGENTS.md            contributor rules
 ```
 
-Windows manifest: `src-tauri/build.rs` passes tauri-build a custom app manifest (common controls v6, as before, plus the Windows 10/11 `supportedOS` entry). Without that entry Windows treats the exe as pre-Windows 8, where a layered window cannot be a child window, and the taskbar button (`taskbar.rs`) would not be created. The `windows` crate features `Win32_System_LibraryLoader`, `Win32_System_Registry` and `Win32_UI_HiDpi` serve that module; `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints` and `Win32_System_Com` serve `mic.rs`.
+Windows manifest: `src-tauri/build.rs` passes tauri-build a custom app manifest (common controls v6, as before, plus the Windows 10/11 `supportedOS` entry). Without that entry Windows treats the exe as pre-Windows 8, where a layered window cannot be a child window, and the taskbar button (`taskbar.rs`) would not be created. The `windows` crate features `Win32_System_LibraryLoader`, `Win32_System_Registry` and `Win32_UI_HiDpi` serve that module; `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints` and `Win32_System_Com` serve `mic.rs`; `Win32_UI_Shell` gives `window.rs` `SetWindowSubclass` / `DefSubclassProc` for the overlay's frame-style veto.
+
+windows crate features (`src-tauri/Cargo.toml`): `Win32_UI_Accessibility` is needed for `SetWinEventHook`, which the taskbar button's language menu uses to close itself when another window comes to the front.
 
 ## 3. Run
 ```text
@@ -61,7 +63,7 @@ Add the field to `Settings` (+ default + `sanitize`), `src/types.ts`, the UI row
 ### A model
 Add a `CatalogModel` in `models.rs` with the exact file sizes and SHA-256 of each file (`curl https://huggingface.co/api/models/<repo>/tree/main` lists `lfs.oid` for large files; hash small files yourself). Update `data_models.txt`.
 ### UI rules
-Use `Dialog` for every confirmation; every reset/restore button gets an icon and a confirmation; no purple; English only; new dropdowns use `SearchSelect` (menu matches its 340px button and long option text wraps; never horizontal scroll); keep every settings tab inside the fixed 780 x 690 window without page scroll.
+Use `Dialog` for every confirmation; every reset/restore button gets an icon and a confirmation; no purple; English only; new dropdowns use `SearchSelect` (menu matches its 340px button and long option text wraps; never horizontal scroll); settings pages scroll inside the content column (title bar, sidebar and page heading stay put); the window is 920 x 660, resizable down to 820 x 560 (`SETTINGS_W/H`, `SETTINGS_MIN_W/H` in `window.rs`), and below 880 px wide the sidebar folds to icons. New settings go on the page that matches the task (Models, Languages, Dictation, Overlay, App), get a one-line hint (longer text goes in `Row`'s `info` tooltip), and an entry in `INDEX` in `pages/Settings.tsx` so the sidebar search finds them.
 
 ## 7. Debugging
 * Logs: Settings → App → Open logs (`LOCAL_DICTATION_LOG=debug` for more; the microphone level is logged once per second at debug level).

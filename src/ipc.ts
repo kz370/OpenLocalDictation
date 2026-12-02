@@ -2,7 +2,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AppErrorPayload, AppInfo, AudioDevice, GpuStatus, LoadedModel, ModelEntry, Settings, TaskbarStatus } from "./types";
+import type { ColorProfile } from "./profiles";
+import type { AppErrorPayload, AppInfo, AudioDevice, GpuStatus, LoadedModel, MicStatus, ModelEntry, Settings, TaskbarStatus } from "./types";
 
 export function isAppError(e: unknown): e is AppErrorPayload {
   return typeof e === "object" && e !== null && "code" in e && "detail" in e;
@@ -15,12 +16,16 @@ export function toAppError(e: unknown): AppErrorPayload {
 
 export const ipc = {
   getSettings: () => invoke<Settings>("get_settings"),
+  colorProfiles: () => invoke<ColorProfile[]>("color_profiles"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
   shortcutErrors: () => invoke<string[]>("shortcut_errors"),
   shortcutsCapture: (capturing: boolean, reviewShortcuts?: boolean) => invoke<void>("shortcuts_capture", { capturing, reviewShortcuts: reviewShortcuts ?? false }),
   appInfo: () => invoke<AppInfo>("app_info"),
+  micStatus: () => invoke<MicStatus>("mic_status"),
   openLogs: () => invoke<void>("open_logs"),
   audioInputs: () => invoke<AudioDevice[]>("audio_inputs"),
+  micTestStart: () => invoke<void>("mic_test_start"),
+  micTestStop: () => invoke<void>("mic_test_stop"),
 
   sttLoaded: () => invoke<LoadedModel[]>("stt_loaded"),
   sttLoad: (id: string) => invoke<void>("stt_load", { id }),
@@ -36,6 +41,8 @@ export const ipc = {
   gpuInstall: () => invoke<void>("gpu_install"),
   gpuCancel: () => invoke<void>("gpu_cancel"),
   settingsMinimize: () => invoke<void>("settings_minimize"),
+  settingsToggleMaximize: () => invoke<boolean>("settings_toggle_maximize"),
+  settingsIsMaximized: () => invoke<boolean>("settings_is_maximized"),
   settingsClose: () => invoke<void>("settings_close"),
   appRestart: () => invoke<void>("app_restart"),
 
@@ -56,6 +63,7 @@ export const ipc = {
   dictationOverlayBubble: (bubble: [number, number, number, number] | null) => invoke<void>("dictation_overlay_bubble", { bubble }),
   dictationOverlayMenu: (menu: [number, number, number, number] | null) => invoke<void>("dictation_overlay_menu", { menu }),
   overlayHideIdle: () => invoke<void>("overlay_hide_idle"),
+  taskbarSetLanguages: (items: { code: string; label: string }[]) => invoke<void>("taskbar_set_languages", { items }),
   taskbarWidgetStatus: () => invoke<TaskbarStatus>("taskbar_widget_status"),
   taskbarWidgetResetPosition: () => invoke<void>("taskbar_widget_reset_position"),
 };

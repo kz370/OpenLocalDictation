@@ -5,7 +5,7 @@ import { ipc, on } from "../ipc";
 import { KNOWN_LANGUAGES } from "../knownLanguages";
 import { useSettings } from "../settingsStore";
 import { errorMessage, t } from "../strings";
-import type { DictationStateEvent, DictationTargetEvent, VoiceEvent } from "../types";
+import type { DictationStateEvent, DictationTargetEvent, MicStatus, VoiceEvent } from "../types";
 import { textDir } from "../components/controls";
 import { VoiceBars } from "../components/VoiceBars";
 import { TooltipLayer } from "../components/Tooltip";
@@ -500,6 +500,13 @@ function PillMenu(props: {
  *  as editable text until you insert or discard it. */
 export function Overlay() {
   const [state, setState] = useState<DictationStateEvent["state"]>("idle");
+  // Muted, unplugged or blocked: the idle pill must not say "Ready".
+  const [micStatus, setMicStatus] = useState<MicStatus>("ok");
+  useEffect(() => {
+    void ipc.micStatus().then(setMicStatus).catch(quiet);
+    const sub = on<MicStatus>("mic://status", setMicStatus);
+    return () => void sub.then((u) => u());
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [draft, setDraft] = useState("");
@@ -549,6 +556,10 @@ export function Overlay() {
   const headRef = useRef<HTMLDivElement>(null);
   // Small idle pill folds to a circle; a short hover unfolds it.
   const [hover, setHover] = useState(false);
+  // The tray opened the pill above the taskbar button: it stays open without
+  // a hover until another window comes to the front, or its X / the tray's
+  // "Hide" closes it (Rust sends `overlay://tray-open` false, or hides).
+  const [trayOpen, setTrayOpen] = useState(false);
   // 0 = never shown since load; 1/2 alternate so each show restarts the pop-in.
   const [pop, setPop] = useState<0 | 1 | 2>(0);
   // True between a hide and the next show: the card is invisible so it never
@@ -663,12 +674,14 @@ export function Overlay() {
         if (h) setHover(true);
         else hoverTimer.current = window.setTimeout(() => setHover(false), HOVER_CLOSE_MS);
       }),
+      on<boolean>("overlay://tray-open", (open) => setTrayOpen(open)),
       // The window is about to hide: go back to a clean idle page now, while
       // nobody sees it, so the next show starts bare (no stale pill, hover or
       // result) and invisible until its pop-in.
       on<null>("overlay://hidden", () => {
         window.clearTimeout(hoverTimer.current);
         setHover(false);
+        setTrayOpen(false);
         previewRef.current = false;
         reviewDoneRef.current = false;
         reviewReadyRef.current = false;
@@ -767,10 +780,11 @@ export function Overlay() {
   // Bubble style: a mic circle stays on screen; the pill (without the mic)
   // shows above it while dictating, while hovered or while its menu is open.
   const bubble = miniView && (overlayStyle === "bubble" || anchored);
-  const pillShown = (!bubble || !idle || (hover && !ctrlHeld) || langOpen) && !(anchored && closing);
+  const pillShown =
+    (!bubble || !idle || (hover && !ctrlHeld) || langOpen || (anchored && trayOpen)) && !(anchored && closing);
   // The pill opened by pointing at the taskbar button goes again once the
-  // pointer has left both (and no menu is open).
-  const keepPill = hover || langOpen;
+  // pointer has left both (and no menu is open, and the tray did not open it).
+  const keepPill = hover || langOpen || (anchored && trayOpen);
   const keptPill = useRef(false);
   useEffect(() => {
     const was = keptPill.current;
@@ -894,7 +908,7 @@ export function Overlay() {
   switch (state) {
     case "idle":
       icon = <MicBtn live={false} onClick={micClick} drag={drag} closeHint={bubble} />;
-      label = t("overlay.idle");
+      label = micStatus === "muted" ? t("overlay.micMuted") : micStatus === "missing" ? t("overlay.micMissing") : micStatus === "blocked" ? t("overlay.micBlocked") : t("overlay.idle");
       break;
     case "transcribing":
       icon = <span className="spinner" />;
@@ -942,6 +956,10 @@ export function Overlay() {
     ],
     [shown, language]
   );
+  // The taskbar button's right-click menu lists the same languages.
+  useEffect(() => {
+    void ipc.taskbarSetLanguages(languageOptions.map((o) => ({ code: o.value, label: o.name }))).catch(quiet);
+  }, [languageOptions]);
   const changeLanguage = (code: string) => {
     void ipc
       .dictationSetLanguage(code)
@@ -1197,7 +1215,7 @@ export function Overlay() {
         editorBody      ) : miniView ? null : (
         <>
           <div className={`overlay-text${text ? "" : " empty"}`} ref={textRef} dir={text ? textDir(text) : "auto"}>
-            {text || (idle ? t("overlay.idleHint", { keys: prettyAccelerator(shortcut) }) : t("overlay.speakNow"))}
+            {text || (idle ? (micStatus !== "ok" ? errorMessage(`mic_${micStatus}`) : t("overlay.idleHint", { keys: prettyAccelerator(shortcut) })) : t("overlay.speakNow"))}
           </div>
           {listening && (
             <div className="overlay-actions">

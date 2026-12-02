@@ -26,6 +26,8 @@ export interface Settings {
   reviewBeforeInsert: boolean;
   startWithOs: boolean;
   theme: "system" | "light" | "dark";
+  /** Id of a profile from `color_profiles` (profile.rs). */
+  colorProfile: string;
   vadThreshold: number;
   silenceMs: number;
   autoStopSilenceSecs: number;
@@ -64,6 +66,9 @@ export interface TaskbarStatus {
   shown: boolean;
   reason: string | null;
 }
+
+/** Is there a usable microphone: on, plugged in and allowed. */
+export type MicStatus = "ok" | "muted" | "missing" | "blocked";
 
 export interface AppInfo {
   version: string;

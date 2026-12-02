@@ -2,7 +2,7 @@
 
 Frontend wrappers live in `src/ipc.ts` (`ipc.*` for commands, `on()` for events). Every command that
 can fail returns `Result<T, AppError>`; errors reach the UI as `{ code, detail }` (see §4).
-There are **28 commands**.
+There are **29 commands**.
 
 ## 1. Commands
 
@@ -10,13 +10,19 @@ There are **28 commands**.
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_settings` | — | `Settings` | |
+| `color_profiles` | — | `ProfileInfo[]` | The color profiles (`id`, `label`, `accentLight`, `inkLight`, `accentDark`, `inkDark`, `tint`); the pages build their accent variables and the recolored app icon from it. |
 | `save_settings` | `settings: Settings` | `Settings` | Sanitizes and saves. Starts or stops the taskbar button when `taskbarWidget` changed; keeps `taskbarWidgetX` (owned by dragging). `languageModels` (model per language) is saved as sent and takes effect on the next take. Re-applies the overlay layout when `overlayLayouts` or `overlayHorizontalOnly` changed. Keeps `overlayX/Y`, `overlayPinned`, `overlayMini`, `overlayMiniWidth` and `modelsDir` (owned by dragging, the overlay commands and `models_set_dir`). Unloads the recognizer when `model` or `device` changed, re-registers the hotkey when `shortcut` changed, updates the autostart entry when `startWithOs` changed. Emits `settings://changed` and `gpu://changed`. |
 | `shortcut_errors` | — | `string[]` | Registration failures from the last `register_all`. |
 | `shortcuts_capture` | `capturing: bool`, `reviewShortcuts?: bool` | `()` | `true` releases all global shortcuts (settings is recording a new one) or, with `reviewShortcuts`, swaps in the review keys; `false` re-registers the normal ones. |
 | `app_info` | — | `AppInfo` | version, paths, NVIDIA info, current and default models folder. |
 | `open_logs` | — | `()` | Opens the logs folder in Explorer. |
+| `mic_status` | none | `"ok" \| "muted" \| "missing" \| "blocked"` | The microphone's usability right now (`mic::check`). The overlay asks once when it opens, then follows `mic://status`. |
+| `mic_test_start` | none | `()` | Opens the chosen microphone and emits `mic://level` `{value, bands}` (about 20 per second) until `mic_test_stop`. Only levels are sent; audio is dropped at once. Refused while dictating. Used by the Home page's Test microphone. |
+| `mic_test_stop` | none | `()` | Stops the microphone test (idempotent). |
 | `audio_inputs` | — | `AudioDevice[]` | Real microphones only; loopback devices (Stereo Mix, virtual cables) are excluded. |
 | `settings_minimize` | — | `()` | Title-bar button of the frameless settings window. |
+| `settings_toggle_maximize` | — | `bool` | Title-bar button: maximizes the settings window or restores it; returns whether it is maximized now. |
+| `settings_is_maximized` | — | `bool` | Whether the settings window is maximized (the button's icon). |
 | `settings_close` | — | `()` | Re-registers shortcuts and hides the settings window (app keeps running in the tray). |
 | `app_restart` | — | `()` | Starts the installed exe with `--delay 1500` and quits this process (GPU/CPU switch). |
 
@@ -27,7 +33,7 @@ There are **28 commands**.
 | `stt_load` | `id` | `()` | Loads one model into memory now (Settings > Load, after a confirmation dialog); resolves when loaded, emits `models://changed`. |
 | `stt_unload` | `id` | `()` | Frees a loaded model's memory (Settings > Unload, after a confirmation dialog). Files are never touched. |
 | `models_add_own` | `dir` | `ModelEntry` | Adds a model folder the user picked ("Add your own model"): validated with `engine::detect`, stored in `Settings.userModels`, linked in place (never copied or deleted). Error `invalid` with the reason when the folder is not a supported model. |
-| `models_list` | — | `ModelEntry[]` | The three catalog models, then every Whisper folder found in the models folder (`custom: true`, id `custom:<path>`). |
+| `models_list` | — | `ModelEntry[]` | The five catalog models (four Whisper, Moonshine base Arabic; `kind` says which), then every other model folder found in the models folder (`custom: true`, id `custom:<path>`). |
 | `models_download` | `ids: string[]` | `()` | Queues catalog models; progress on `models://download`. Only called after the user pressed Download. |
 | `models_cancel` | `id: string` | `()` | |
 | `models_set_dir` | `dir?: string` | `string` | Existing absolute folder, or empty for the app's own folder. Refused during a download or recording. Unloads the recognizer, resets `model`, saves `modelsDir`. Nothing is moved or copied. Returns the folder now in use. |
@@ -64,6 +70,7 @@ There is **no** command that removes the CUDA libraries.
 | `dictation_overlay_bubble` | `bubble: [x,y,w,h]?` | `()` | Adds the small overlay's bubble (live text or review editor) to the window's visible region, kept apart from the language-menu rectangle, or removes it. |
 | `overlay_hide_idle` | - | `()` | Hides the overlay if nothing is being dictated: the hover pill opened by the taskbar button, once the pointer has left both. |
 | `taskbar_widget_status` | - | `TaskbarStatus` | Whether the taskbar button is on the taskbar and, if not, why (Settings line). |
+| `taskbar_set_languages` | `items: { code, label }[]` | `()` | The languages the taskbar button's right-click menu lists. Sent by the overlay page whenever its language options change. |
 | `taskbar_widget_reset_position` | - | `()` | Forgets the taskbar button's position (`taskbarWidgetX` = null): it returns to the default spot beside the notification area, which is saved as its position again. Emits `settings://changed`. |
 | `dictation_overlay_menu` | `menu?: [x,y,w,h]` | `()` | Adds the open language menu to the overlay window region (or removes it). |
 
@@ -77,12 +84,14 @@ There is **no** command that removes the CUDA libraries.
 | `overlay://shown` | `()` | overlay | The overlay window was just shown from hidden (or a pending zoom-out was cancelled); the page reveals the card with its pop-in zoom. |
 | `overlay://anchor` | `{ x, y }` or `null` | overlay | Sent before each show: the taskbar button's center in the overlay window (logical px) while the pill is anchored to it (the page draws no circle, forces the small bubble layout and pops the pill out of that point), or `null` when not anchored. |
 | `overlay://widget-hover` | `bool` | overlay | The pointer rested on the taskbar button (`true`, after 300 ms) or left it (`false`). |
-| `mic://status` | `"ok" | "muted" | "missing" | "blocked"` | all | The microphone's usability changed (checked every 2 s by `lib::start_mic_watch`); the tray icon and the taskbar button are red unless `ok`. |
+| `overlay://tray-open` | `bool` | overlay | The tray opened the pill above the taskbar button and it stays open without a hover (`true`), or another window came to the front and it may go (`false`). |
+| `mic://status` | `"ok" | "muted" | "missing" | "blocked"` | all | The microphone's usability changed (checked every 2 s by `lib::start_mic_watch`); the tray icon and the taskbar button are red unless `ok`, and the overlay's idle pill says what is wrong instead of "Ready". |
 | `taskbar://status` | `TaskbarStatus` | all | The taskbar button was placed, lost its taskbar (Explorer restart) or cannot be placed. |
 | `overlay://hiding` | `()` | overlay | A close was requested: the page plays a 180 ms zoom-out. The window hides after `CLOSE_ANIM_MS` (210 ms) unless it is shown again meanwhile. |
 | `overlay://hidden` | `()` | overlay | The overlay is about to hide: the page resets to a bare idle card and turns invisible until the next `overlay://shown`. |
 | `voice://event` | `VoiceEvent` | overlay | Only `level` (value + 24 spectrum bands) and `partial` (live text). |
 | `settings://changed` | `Settings` | all | |
+| `settings://maximized` | `bool` | settings | The settings window was resized: whether it is maximized (Maximize or Restore icon on the title bar). |
 | `models://changed` | — | all | Re-read `models_list`. |
 | `models://download` | `DownloadProgress` | all | |
 | `gpu://changed` | — | all | Re-read `gpu_status`. |
