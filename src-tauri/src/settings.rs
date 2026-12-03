@@ -35,8 +35,12 @@ pub struct Settings {
     pub models_dir: String,
     /// "gpu" | "cpu". GPU only takes effect once the CUDA pack is installed.
     pub device: String,
-    /// "auto" or a language code.
+    /// "auto", "mix" (mixed-language dictation, see `mix_languages`) or a
+    /// language code.
     pub language: String,
+    /// Languages mixed-language dictation listens for. Each utterance is given
+    /// the one of these it is spoken in and goes to that language's model.
+    pub mix_languages: Vec<String>,
     /// Language codes listed in the overlay's language menu; empty = all of them.
     pub shown_languages: Vec<String>,
     /// None = system default microphone.
@@ -107,6 +111,7 @@ impl Default for Settings {
             models_dir: String::new(),
             device: "gpu".into(),
             language: "auto".into(),
+            mix_languages: Vec::new(),
             shown_languages: Vec::new(),
             microphone: None,
             shortcut: "CommandOrControl+Alt+Space".into(),
@@ -160,11 +165,36 @@ impl Settings {
     /// The model id to use for the current language: its own choice when the
     /// user made one, otherwise the model for all languages (`model`).
     pub fn effective_model(&self) -> &str {
+        self.model_for(&self.decode_language())
+    }
+
+    /// The model id for one language: its own choice, else `model`.
+    pub fn model_for(&self, language: &str) -> &str {
         self.language_models
-            .get(self.language.trim())
+            .get(language.trim())
             .map(|m| m.as_str())
             .filter(|m| !m.trim().is_empty())
             .unwrap_or(&self.model)
+    }
+
+    /// The languages a mixed take chooses between: `Some` only for "mix" with
+    /// two or more languages picked.
+    pub fn mix_candidates(&self) -> Option<&[String]> {
+        (self.language == "mix" && self.mix_languages.len() >= 2)
+            .then_some(self.mix_languages.as_slice())
+    }
+
+    /// The language a single model decodes in: "mix" with one language picked
+    /// is that language, with none it is "auto"; anything else is as set.
+    pub fn decode_language(&self) -> String {
+        if self.language == "mix" {
+            match self.mix_languages.as_slice() {
+                [one] => one.clone(),
+                _ => "auto".into(),
+            }
+        } else {
+            self.language.trim().to_string()
+        }
     }
 
     /// Clamps values into sane ranges; applied on every load and save.
@@ -182,7 +212,12 @@ impl Settings {
             self.language = "auto".into();
         }
         self.language_models.retain(|lang, model| {
-            !lang.trim().is_empty() && lang != "auto" && !model.trim().is_empty()
+            !lang.trim().is_empty() && lang != "auto" && lang != "mix" && !model.trim().is_empty()
+        });
+        let mut mixed = std::collections::HashSet::new();
+        self.mix_languages.retain(|c| {
+            let c = c.trim();
+            !c.is_empty() && c != "auto" && c != "mix" && mixed.insert(c.to_string())
         });
         if let Some(list) = self.auto_load_models.as_mut() {
             let mut once = std::collections::HashSet::new();
@@ -315,6 +350,34 @@ mod tests {
         assert_eq!(s.effective_model(), "whisper-base");
         s.language = "auto".into();
         assert_eq!(s.effective_model(), "whisper-base");
+    }
+
+    #[test]
+    fn mix_mode_picks_languages_and_models() {
+        let mut s = Settings {
+            model: "whisper-small".into(),
+            language: "mix".into(),
+            mix_languages: vec!["en".into(), "".into(), "mix".into(), "en".into()],
+            ..Settings::default()
+        };
+        s.language_models
+            .insert("mix".into(), "whisper-tiny".into());
+        s.sanitize();
+        assert!(s.language_models.is_empty());
+        // One language picked: a plain take in that language.
+        assert_eq!(s.mix_languages, vec!["en"]);
+        assert!(s.mix_candidates().is_none());
+        assert_eq!(s.decode_language(), "en");
+        s.mix_languages.push("ar".into());
+        s.language_models
+            .insert("ar".into(), "moonshine-base-ar".into());
+        assert_eq!(s.mix_candidates().unwrap(), ["en", "ar"]);
+        assert_eq!(s.decode_language(), "auto");
+        assert_eq!(s.model_for("ar"), "moonshine-base-ar");
+        assert_eq!(s.model_for("en"), "whisper-small");
+        assert_eq!(s.effective_model(), "whisper-small");
+        s.mix_languages.clear();
+        assert_eq!(s.decode_language(), "auto");
     }
 
     #[test]

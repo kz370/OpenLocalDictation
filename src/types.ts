@@ -15,7 +15,10 @@ export interface Settings {
   autoLoadModels: string[] | null;
   modelsDir: string;
   device: "gpu" | "cpu";
+  /** "auto", "mix" (see `mixLanguages`) or a language code. */
   language: string;
+  /** Languages a mixed take listens for; each phrase goes to its language's model. */
+  mixLanguages: string[];
   /** Language codes in the overlay menu; empty = all. */
   shownLanguages: string[];
   microphone: string | null;

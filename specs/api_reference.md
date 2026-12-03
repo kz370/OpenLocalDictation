@@ -11,7 +11,7 @@ There are **29 commands**.
 |---|---|---|---|
 | `get_settings` | — | `Settings` | |
 | `color_profiles` | — | `ProfileInfo[]` | The color profiles (`id`, `label`, `accentLight`, `inkLight`, `accentDark`, `inkDark`, `tint`); the pages build their accent variables and the recolored app icon from it. |
-| `save_settings` | `settings: Settings` | `Settings` | Sanitizes and saves. Starts or stops the taskbar button when `taskbarWidget` changed; keeps `taskbarWidgetX` (owned by dragging). `languageModels` (model per language) is saved as sent and takes effect on the next take. Re-applies the overlay layout when `overlayLayouts` or `overlayHorizontalOnly` changed. Keeps `overlayX/Y`, `overlayPinned`, `overlayMini`, `overlayMiniWidth` and `modelsDir` (owned by dragging, the overlay commands and `models_set_dir`). Unloads the recognizer when `model` or `device` changed, re-registers the hotkey when `shortcut` changed, updates the autostart entry when `startWithOs` changed. Emits `settings://changed` and `gpu://changed`. |
+| `save_settings` | `settings: Settings` | `Settings` | Sanitizes and saves. Starts or stops the taskbar button when `taskbarWidget` changed; keeps `taskbarWidgetX` (owned by dragging). `languageModels` (model per language) and `mixLanguages` are saved as sent and take effect on the next take; a change of either preloads models. Re-applies the overlay layout when `overlayLayouts` or `overlayHorizontalOnly` changed. Keeps `overlayX/Y`, `overlayPinned`, `overlayMini`, `overlayMiniWidth` and `modelsDir` (owned by dragging, the overlay commands and `models_set_dir`). Unloads the recognizer when `model` or `device` changed, re-registers the hotkey when `shortcut` changed, updates the autostart entry when `startWithOs` changed. Emits `settings://changed` and `gpu://changed`. |
 | `shortcut_errors` | — | `string[]` | Registration failures from the last `register_all`. |
 | `shortcuts_capture` | `capturing: bool`, `reviewShortcuts?: bool` | `()` | `true` releases all global shortcuts (settings is recording a new one) or, with `reviewShortcuts`, swaps in the review keys; `false` re-registers the normal ones. |
 | `app_info` | — | `AppInfo` | version, paths, NVIDIA info, current and default models folder. |
@@ -33,7 +33,7 @@ There are **29 commands**.
 | `stt_load` | `id` | `()` | Loads one model into memory now (Settings > Load, after a confirmation dialog); resolves when loaded, emits `models://changed`. |
 | `stt_unload` | `id` | `()` | Frees a loaded model's memory (Settings > Unload, after a confirmation dialog). Files are never touched. |
 | `models_add_own` | `dir` | `ModelEntry` | Adds a model folder the user picked ("Add your own model"): validated with `engine::detect`, stored in `Settings.userModels`, linked in place (never copied or deleted). Error `invalid` with the reason when the folder is not a supported model. |
-| `models_list` | — | `ModelEntry[]` | The five catalog models (four Whisper, Moonshine base Arabic; `kind` says which), then every other model folder found in the models folder (`custom: true`, id `custom:<path>`). |
+| `models_list` | — | `ModelEntry[]` | The six catalog models (four Whisper, Moonshine base Arabic, NVIDIA Parakeet TDT 0.6B v3; `kind` says which), then every other model folder found in the models folder (`custom: true`, id `custom:<path>`). |
 | `models_download` | `ids: string[]` | `()` | Queues catalog models; progress on `models://download`. Only called after the user pressed Download. |
 | `models_cancel` | `id: string` | `()` | |
 | `models_set_dir` | `dir?: string` | `string` | Existing absolute folder, or empty for the app's own folder. Refused during a download or recording. Unloads the recognizer, resets `model`, saves `modelsDir`. Nothing is moved or copied. Returns the folder now in use. |
@@ -57,7 +57,7 @@ There is **no** command that removes the CUDA libraries.
 | `dictation_insert_now` | `text: string` | `()` | Stops listening. With review on and some text heard, opens the editor first (`dictation://state` `reviewing`); with no text no editor opens. An empty final transcript closes any editor opened that way and shows `empty`. |
 | `dictation_confirm` | `text: string` | `()` | Inserts the edited text: shrinks the overlay, restores focus to the target window, waits 150 ms, types/pastes. |
 | `dictation_retry` | — | `()` | Throws the take away (retracting live-typed text) and listens again. |
-| `dictation_set_language` | `language: string` | `()` | Saves `language`; emits `settings://changed`. |
+| `dictation_set_language` | `language: string` | `()` | Saves `language` ("auto", "mix" or a code); emits `settings://changed`. |
 | `dictation_reset_overlay_position` | — | `()` | Clears `overlayX/Y` and moves the overlay to its default spot. |
 | `settings_open` | — | `()` | Opens the settings window (the overlay's gear button). |
 | `overlay_set_orb_shift` | `shift: i32` | `()` | Bubble style: saves where the mic circle sits relative to the window center (logical px) when a drag ends; emits `settings://changed`. Reset by `dictation_reset_overlay_position`. |

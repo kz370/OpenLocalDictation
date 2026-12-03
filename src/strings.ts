@@ -8,6 +8,8 @@ const EN: Record<string, string> = {
   "voice.cancel": "Cancel",
   "voice.level": "Input level",
   "overlay.auto": "Auto",
+  "overlay.mix": "Mix",
+  "overlay.mixed": "Mixed languages",
   "overlay.cancelled": "Cancelled",
   "overlay.copyHint": "Copy reviewed text to the clipboard",
   "overlay.correcting": "Working…",

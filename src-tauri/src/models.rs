@@ -1,4 +1,5 @@
-//! The catalog models (four Whisper sizes and the Arabic Moonshine), their consented downloads
+//! The catalog models (four Whisper sizes, the Arabic Moonshine, NVIDIA Parakeet
+//! and Qwen3-ASR), their consented downloads
 //! with SHA-256 verification, and the Silero VAD that ships inside the exe.
 
 use crate::errors::{AppError, AppResult};
@@ -177,6 +178,40 @@ pub static CATALOG: &[CatalogModel] = &[
                 dest: "tokens.txt",
                 sha256: "c6f23f66cc18f2c687510f825ed867c57341a54560da9f191fc9e928b5dfeba7",
                 size_bytes: 549_350,
+            },
+        ],
+    },
+    CatalogModel {
+        id: "parakeet-tdt-v3",
+        name: "NVIDIA Parakeet TDT 0.6B v3",
+        blurb: "NVIDIA's fast, accurate model with punctuation, for English and 24 other European languages (no Arabic). Detects the language itself.",
+        kind: "Parakeet",
+        repo: "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+        prefix: "",
+        files: &[
+            RemoteFile {
+                name: "encoder.int8.onnx",
+                dest: "encoder.int8.onnx",
+                sha256: "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+                size_bytes: 652_282_294,
+            },
+            RemoteFile {
+                name: "decoder.int8.onnx",
+                dest: "decoder.int8.onnx",
+                sha256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+                size_bytes: 11_845_274,
+            },
+            RemoteFile {
+                name: "joiner.int8.onnx",
+                dest: "joiner.int8.onnx",
+                sha256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+                size_bytes: 6_355_277,
+            },
+            RemoteFile {
+                name: "tokens.txt",
+                dest: "tokens.txt",
+                sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+                size_bytes: 93_939,
             },
         ],
     },
@@ -401,6 +436,31 @@ impl ModelStore {
         })
     }
 
+    /// The smallest Whisper there is (catalog sizes first, then a custom
+    /// Whisper folder): it tells mixed-language dictation which language an
+    /// utterance is in, and only its encoder and one decoder step run.
+    pub fn smallest_whisper(&self) -> Option<Resolved> {
+        if let Some(m) = CATALOG
+            .iter()
+            .filter(|m| m.kind == "Whisper")
+            .find(|m| self.is_installed(m.id))
+        {
+            return Some(Resolved {
+                id: m.id.into(),
+                name: m.name.into(),
+                dir: self.installed_dir(m.id)?,
+            });
+        }
+        self.custom_models()
+            .into_iter()
+            .find(|c| c.kind == "Whisper")
+            .map(|c| Resolved {
+                id: c.id,
+                name: c.name,
+                dir: c.dir,
+            })
+    }
+
     /// Writes the bundled VAD model out so the recognizer library can open it.
     pub fn install_bundled_vad(&self) -> AppResult<PathBuf> {
         let path = self.vad_dir.join("silero_vad.onnx");
@@ -582,7 +642,12 @@ mod tests {
 
     #[test]
     fn catalog_is_consistent() {
-        assert_eq!(CATALOG.len(), 5);
+        assert_eq!(CATALOG.len(), 6);
+        let parakeet = find("parakeet-tdt-v3").unwrap();
+        assert_eq!(
+            parakeet.url(&parakeet.files[3]),
+            "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/tokens.txt"
+        );
         for m in CATALOG {
             for f in m.files {
                 assert_eq!(f.sha256.len(), 64);
@@ -640,6 +705,36 @@ mod tests {
             std::fs::write(d.join(f), b"x").unwrap();
         }
         assert!(store.is_installed("moonshine-base-ar"));
+    }
+
+    #[test]
+    fn parakeet_is_not_the_default_and_the_smallest_whisper_detects() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path().to_path_buf());
+        assert!(store.smallest_whisper().is_none());
+        for id in ["whisper-small", "whisper-base", "parakeet-tdt-v3"] {
+            std::fs::create_dir_all(store.model_dir(id)).unwrap();
+            std::fs::write(store.model_dir(id).join(COMPLETE_MARKER), b"1").unwrap();
+        }
+        assert_eq!(store.resolve("").unwrap().id, "whisper-small");
+        assert_eq!(
+            store.resolve("parakeet-tdt-v3").unwrap().id,
+            "parakeet-tdt-v3"
+        );
+        assert_eq!(store.smallest_whisper().unwrap().id, "whisper-base");
+        // A Parakeet folder another app put there counts as installed.
+        let d = store.model_dir("parakeet-tdt-v3");
+        std::fs::remove_file(d.join(COMPLETE_MARKER)).unwrap();
+        assert!(!store.is_installed("parakeet-tdt-v3"));
+        for f in [
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+        ] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        assert!(store.is_installed("parakeet-tdt-v3"));
     }
 
     #[test]

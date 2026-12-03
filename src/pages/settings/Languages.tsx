@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { Check, ListFilter, Languages, Pencil, RotateCcw, X } from "lucide-react";
+import { Check, ListFilter, Languages, Pencil, RotateCcw, Shuffle, X } from "lucide-react";
 import { ipc, on } from "../../ipc";
 import { KNOWN_LANGUAGES } from "../../knownLanguages";
 import type { ModelEntry, Settings } from "../../types";
@@ -8,22 +8,58 @@ import { Card, Row } from "../../components/layout";
 import { SearchSelect, type SearchOption } from "../../components/SearchSelect";
 import { langLabel, languageOptions, resolveActiveModel, shortModel, type Update } from "./shared";
 
-/** All languages, or a chosen few, in the overlay's language menu. */
-function LanguageFilter({ shown, onChange }: { shown: string[]; onChange: (v: string[]) => void }) {
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<string[]>([]);
+/** A dialog to tick languages; `min` is how many must be ticked to save. */
+function LanguagePicker({ title, initial, min, hint, onSave, onClose }: { title: string; initial: string[]; min: number; hint: (n: number) => string; onSave: (v: string[]) => void; onClose: () => void }) {
+  const [draft, setDraft] = useState<string[]>(initial);
   const [query, setQuery] = useState("");
-  const all = shown.length === 0;
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return KNOWN_LANGUAGES.filter((l) => !q || `${l.name} ${l.native} ${l.code}`.toLowerCase().includes(q));
   }, [query]);
-  const edit = () => {
-    setDraft(shown);
-    setQuery("");
-    setOpen(true);
-  };
   const toggle = (code: string) => setDraft((d) => (d.includes(code) ? d.filter((c) => c !== code) : [...d, code]));
+  return (
+    <Dialog
+      title={title}
+      onClose={onClose}
+      actions={
+        <>
+          <button className="btn" onClick={onClose}>
+            <X size={13} /> Cancel
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={draft.length < min}
+            onClick={() => {
+              onSave(draft);
+              onClose();
+            }}
+          >
+            <Check size={13} /> Save
+          </button>
+        </>
+      }
+    >
+      <input className="input" placeholder="Search languages…" aria-label="Search languages" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <div className="lang-pick">
+        {[...rows.filter((l) => draft.includes(l.code)), ...rows.filter((l) => !draft.includes(l.code))].map((l, i, arr) => (
+          <Fragment key={l.code}>
+            {i > 0 && draft.includes(arr[i - 1].code) && !draft.includes(l.code) && <div className="lang-pick-divider" role="separator" />}
+            <label className="lang-pick-item">
+              <input type="checkbox" checked={draft.includes(l.code)} onChange={() => toggle(l.code)} />
+              {l.name === l.native ? l.name : `${l.name} · ${l.native}`}
+            </label>
+          </Fragment>
+        ))}
+      </div>
+      <p className="row-hint">{hint(draft.length)}</p>
+    </Dialog>
+  );
+}
+
+/** All languages, or a chosen few, in the overlay's language menu. */
+function LanguageFilter({ shown, onChange }: { shown: string[]; onChange: (v: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const all = shown.length === 0;
   return (
     <>
       <Segmented
@@ -33,49 +69,47 @@ function LanguageFilter({ shown, onChange }: { shown: string[]; onChange: (v: st
           { value: "all", label: "All" },
           { value: "some", label: shown.length ? `Chosen (${shown.length})` : "Chosen…" },
         ]}
-        onChange={(v) => (v === "all" ? onChange([]) : edit())}
+        onChange={(v) => (v === "all" ? onChange([]) : setOpen(true))}
       />
       {!all && (
-        <button className="btn btn-sm" onClick={edit}>
+        <button className="btn btn-sm" onClick={() => setOpen(true)}>
           <Pencil size={13} /> Edit…
         </button>
       )}
       {open && (
-        <Dialog
+        <LanguagePicker
           title="Languages in the overlay menu"
+          initial={shown}
+          min={1}
+          hint={(n) => (n === 0 ? "Pick at least one language, or choose All." : `${n} selected. Automatic and Mixed are always shown.`)}
+          onSave={onChange}
           onClose={() => setOpen(false)}
-          actions={
-            <>
-              <button className="btn" onClick={() => setOpen(false)}>
-                <X size={13} /> Cancel
-              </button>
-              <button
-                className="btn btn-primary"
-                disabled={draft.length === 0}
-                onClick={() => {
-                  onChange(draft);
-                  setOpen(false);
-                }}
-              >
-                <Check size={13} /> Save
-              </button>
-            </>
-          }
-        >
-          <input className="input" placeholder="Search languages…" aria-label="Search languages" value={query} onChange={(e) => setQuery(e.target.value)} />
-          <div className="lang-pick">
-            {[...rows.filter((l) => draft.includes(l.code)), ...rows.filter((l) => !draft.includes(l.code))].map((l, i, arr) => (
-              <Fragment key={l.code}>
-                {i > 0 && draft.includes(arr[i - 1].code) && !draft.includes(l.code) && <div className="lang-pick-divider" role="separator" />}
-                <label className="lang-pick-item">
-                  <input type="checkbox" checked={draft.includes(l.code)} onChange={() => toggle(l.code)} />
-                  {l.name === l.native ? l.name : `${l.name} · ${l.native}`}
-                </label>
-              </Fragment>
-            ))}
-          </div>
-          <p className="row-hint">{draft.length === 0 ? "Pick at least one language, or choose All." : `${draft.length} selected. Automatic is always shown.`}</p>
-        </Dialog>
+        />
+      )}
+    </>
+  );
+}
+
+/** The languages a mixed take listens for (two or more). */
+function MixLanguages({ chosen, onChange }: { chosen: string[]; onChange: (v: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <span className="row-hint" style={{ margin: 0 }}>
+        {chosen.length ? chosen.map((c) => c.toUpperCase()).join(" + ") : "None yet"}
+      </span>
+      <button className="btn btn-sm" onClick={() => setOpen(true)}>
+        <Pencil size={13} /> {chosen.length ? "Edit…" : "Choose…"}
+      </button>
+      {open && (
+        <LanguagePicker
+          title="Languages you mix"
+          initial={chosen}
+          min={2}
+          hint={(n) => (n < 2 ? "Pick the two or more languages you switch between." : `${n} selected. Fewer is faster and more accurate.`)}
+          onSave={onChange}
+          onClose={() => setOpen(false)}
+        />
       )}
     </>
   );
@@ -112,9 +146,11 @@ function LanguageModelsCard({ settings, update }: { settings: Settings; update: 
 
   const map = settings.languageModels ?? {};
   const chosen = settings.shownLanguages.length > 0;
-  const total = chosen ? new Set([...settings.shownLanguages, ...Object.keys(map)]).size : KNOWN_LANGUAGES.length;
-  // Chosen overlay languages (plus any that already have a model), or all languages.
-  const listed = (chosen ? [...settings.shownLanguages, ...Object.keys(map).filter((c) => !settings.shownLanguages.includes(c))] : KNOWN_LANGUAGES.map((l) => l.code)).filter((c) => {
+  const mix = settings.mixLanguages ?? [];
+  // Mixed languages first (each one's model matters there), then the chosen overlay languages and any that already have a model, or all languages.
+  const ordered = [...new Set([...mix, ...(chosen ? [...settings.shownLanguages, ...Object.keys(map)] : KNOWN_LANGUAGES.map((l) => l.code))])];
+  const total = ordered.length;
+  const listed = ordered.filter((c) => {
     const q = total > 5 ? query.trim().toLowerCase() : "";
     return !q || `${langLabel(c)} ${c}`.toLowerCase().includes(q);
   });
@@ -147,7 +183,7 @@ function LanguageModelsCard({ settings, update }: { settings: Settings; update: 
         A bigger model transcribes hard languages (Arabic, Hindi, Thai…) far better; a small, fast one is fine for easy languages.
       </p>
       <p className="row-hint" style={{ margin: "0 0 10px" }}>
-        {chosen ? "Listed: the languages chosen for the overlay menu above." : "Listed: all languages. Choose a few for the overlay menu above to shorten the list."} Automatic detection uses the default model.
+        {chosen ? "Listed: your mixed languages and the ones chosen for the overlay menu above." : "Listed: all languages. Choose a few for the overlay menu above to shorten the list."} Automatic detection uses the default model; Mixed uses each language's model here.
       </p>
       {installed.length === 0 && <div className="notice warn" style={{ margin: "8px 0" }}>No model is installed yet. Download one on the Models page first.</div>}
       <div className="lang-model-bar">
@@ -185,10 +221,22 @@ export function LanguagesPage({ settings, update }: { settings: Settings; update
             label="Language"
             placeholder="Search languages…"
             value={settings.language}
-            options={settings.shownLanguages?.length ? languageOptions.filter((o) => o.value === "auto" || o.value === settings.language || settings.shownLanguages.includes(o.value)) : languageOptions}
+            options={settings.shownLanguages?.length ? languageOptions.filter((o) => o.value === "auto" || o.value === "mix" || o.value === settings.language || settings.shownLanguages.includes(o.value)) : languageOptions}
             onChange={(v) => update((d) => void (d.language = v))}
           />
         </Row>
+        <Row
+          label="Mixed languages"
+          icon={<Shuffle size={16} />}
+          hint="For Mixed: each phrase (split where you pause) is matched to one of these languages and written by that language's model below. Telling them apart uses your smallest Whisper model, so keep Whisper tiny installed."
+        >
+          <MixLanguages chosen={settings.mixLanguages ?? []} onChange={(v) => update((d) => void (d.mixLanguages = v))} />
+        </Row>
+        {settings.language === "mix" && (settings.mixLanguages ?? []).length < 2 && (
+          <div className="notice warn" style={{ margin: "8px 0" }}>
+            Mixed needs two or more languages. Until you choose them it works like Automatic.
+          </div>
+        )}
         <Row label="Languages in the overlay menu" icon={<ListFilter size={16} />} hint="Shorten the overlay's language list to the ones you use.">
           <LanguageFilter shown={settings.shownLanguages ?? []} onChange={(v) => update((d) => void (d.shownLanguages = v))} />
         </Row>

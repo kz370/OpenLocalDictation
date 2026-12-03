@@ -1,6 +1,8 @@
-//! Recognizer creation through sherpa-onnx. Whisper is the main family; models
-//! the user adds can also be Moonshine, a transducer, or a single-file CTC /
-//! SenseVoice / Paraformer / Dolphin / Omnilingual model.
+//! Recognizer creation through sherpa-onnx. Whisper is the main family; the
+//! catalog also has Moonshine, NVIDIA Parakeet and Qwen3-ASR, and models the
+//! user adds can be a transducer or a single-file CTC / SenseVoice / Paraformer
+//! / Dolphin / Omnilingual model. Also the Whisper-based spoken language
+//! identifier used by mixed-language dictation.
 
 use crate::errors::{AppError, AppResult};
 use std::path::{Path, PathBuf};
@@ -13,8 +15,14 @@ pub enum Kind {
     MoonshineV2,
     /// preprocess + encode + uncached/cached decode.
     MoonshineV1,
-    /// encoder + decoder + joiner (Zipformer, NeMo transducer, ...).
+    /// encoder + decoder + joiner (Zipformer, ...).
     Transducer,
+    /// An NVIDIA NeMo transducer (Parakeet TDT): transducer files in a folder
+    /// whose name says "parakeet" or "nemo".
+    NemoTransducer,
+    /// conv_frontend + encoder + decoder + a `tokenizer` folder (an LLM decoder
+    /// that handles several languages within one sentence).
+    Qwen3Asr,
     NemoCtc,
     Dolphin,
     SenseVoice,
@@ -29,6 +37,8 @@ impl Kind {
             Kind::Whisper => "Whisper",
             Kind::MoonshineV2 | Kind::MoonshineV1 => "Moonshine",
             Kind::Transducer => "Transducer",
+            Kind::NemoTransducer => "Parakeet",
+            Kind::Qwen3Asr => "Qwen3-ASR",
             Kind::NemoCtc => "NeMo CTC",
             Kind::Dolphin => "Dolphin",
             Kind::SenseVoice => "SenseVoice",
@@ -47,6 +57,7 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelFiles {
     pub kind: Kind,
+    /// tokens.txt (Qwen3-ASR: its `tokenizer` folder).
     pub tokens: PathBuf,
     /// The one model file of single-file models.
     pub model: Option<PathBuf>,
@@ -54,7 +65,7 @@ pub struct ModelFiles {
     /// Decoder (Moonshine: the merged or the uncached one).
     pub decoder: Option<PathBuf>,
     pub joiner: Option<PathBuf>,
-    /// Moonshine v1 only.
+    /// Moonshine v1: the preprocessor. Qwen3-ASR: the conv front end.
     pub preprocessor: Option<PathBuf>,
     pub cached_decoder: Option<PathBuf>,
 }
@@ -89,9 +100,6 @@ pub fn detect(dir: &Path) -> Option<ModelFiles> {
         .filter(|e| e.path().is_file())
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
-    let tokens = names
-        .iter()
-        .find(|n| n.to_ascii_lowercase().ends_with("tokens.txt"))?;
     let is_model = |n: &&String| {
         let l = n.to_ascii_lowercase();
         l.ends_with(".onnx") || l.ends_with(".ort")
@@ -112,6 +120,35 @@ pub fn detect(dir: &Path) -> Option<ModelFiles> {
         });
         found.first().map(|n| dir.join(n.as_str()))
     };
+    // Qwen3-ASR has no tokens.txt: a Hugging Face tokenizer folder instead.
+    let tokenizer = dir.join("tokenizer");
+    if tokenizer.join("vocab.json").is_file() {
+        if let (Some(front), Some(e), Some(d)) = (
+            pick("conv_frontend", &[]),
+            pick("encoder", &[]),
+            pick("decoder", &[]),
+        ) {
+            return Some(ModelFiles {
+                kind: Kind::Qwen3Asr,
+                tokens: tokenizer,
+                model: None,
+                encoder: Some(e),
+                decoder: Some(d),
+                joiner: None,
+                preprocessor: Some(front),
+                cached_decoder: None,
+            });
+        }
+    }
+    let tokens = names
+        .iter()
+        .find(|n| n.to_ascii_lowercase().ends_with("tokens.txt"))?;
+    // The folder's name tells the families whose files look alike apart.
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let has = |w: &str| folder.contains(w);
     let files = |kind: Kind| ModelFiles {
         kind,
         tokens: dir.join(tokens),
@@ -133,7 +170,11 @@ pub fn detect(dir: &Path) -> Option<ModelFiles> {
             encoder: Some(e.clone()),
             decoder: Some(d.clone()),
             joiner: Some(j.clone()),
-            ..files(Kind::Transducer)
+            ..files(if has("parakeet") || has("nemo") {
+                Kind::NemoTransducer
+            } else {
+                Kind::Transducer
+            })
         });
     }
     if let (Some(e), Some(d)) = (encoder, decoder) {
@@ -165,11 +206,6 @@ pub fn detect(dir: &Path) -> Option<ModelFiles> {
         });
     }
     // One model file: the folder's name says which family.
-    let folder = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let has = |w: &str| folder.contains(w);
     let kind = if has("dolphin") {
         Kind::Dolphin
     } else if has("omnilingual") {
@@ -325,11 +361,27 @@ pub fn create(files: &ModelFiles, opts: &EngineOptions) -> AppResult<Recognizer>
                 ..Default::default()
             }
         }
-        Kind::Transducer => {
+        Kind::Transducer | Kind::NemoTransducer => {
             m.transducer = sherpa_onnx::OfflineTransducerModelConfig {
                 encoder: p(&files.encoder),
                 decoder: p(&files.decoder),
                 joiner: p(&files.joiner),
+            };
+            if files.kind == Kind::NemoTransducer {
+                m.model_type = Some("nemo_transducer".into());
+            }
+        }
+        Kind::Qwen3Asr => {
+            m.tokens = None;
+            m.qwen3_asr = sherpa_onnx::OfflineQwen3ASRModelConfig {
+                conv_frontend: p(&files.preprocessor),
+                encoder: p(&files.encoder),
+                decoder: p(&files.decoder),
+                tokenizer: s(&files.tokens),
+                // A VAD utterance is at most 20 s: room for its audio and text.
+                max_total_len: 1024,
+                max_new_tokens: 384,
+                ..Default::default()
             }
         }
         Kind::NemoCtc => {
@@ -373,6 +425,91 @@ pub fn create(files: &ModelFiles, opts: &EngineOptions) -> AppResult<Recognizer>
                     .into(),
             )
         })
+}
+
+pub const NEEDS_WHISPER: &str =
+    "mixed languages need a Whisper model to tell the languages apart; download Whisper tiny in Settings";
+
+/// Whisper's spoken language identification: one encoder pass and one decoder
+/// step, far cheaper than a transcription.
+pub struct LanguageId(sherpa_onnx::SpokenLanguageIdentification);
+
+impl LanguageId {
+    /// Builds the identifier from a Whisper folder's encoder and decoder.
+    pub fn create(files: &ModelFiles, threads: i32, provider: &str) -> AppResult<Self> {
+        let (Some(encoder), Some(decoder), Kind::Whisper) =
+            (&files.encoder, &files.decoder, files.kind)
+        else {
+            return Err(AppError::Stt(NEEDS_WHISPER.into()));
+        };
+        let config = sherpa_onnx::SpokenLanguageIdentificationConfig {
+            whisper: sherpa_onnx::SpokenLanguageIdentificationWhisperConfig {
+                encoder: s(encoder),
+                decoder: s(decoder),
+                tail_paddings: -1,
+            },
+            num_threads: threads,
+            debug: false,
+            provider: Some(provider.into()),
+        };
+        sherpa_onnx::SpokenLanguageIdentification::create(&config)
+            .map(LanguageId)
+            .ok_or_else(|| {
+                AppError::Stt(
+                    "the language detector (a Whisper model) could not be loaded; download Whisper tiny again in Settings".into(),
+                )
+            })
+    }
+
+    /// The language code Whisper hears in `samples` (16 kHz mono), "" if none.
+    pub fn identify(&self, samples: &[f32]) -> String {
+        let stream = self.0.create_stream();
+        stream.accept_waveform(16_000, samples);
+        self.0
+            .compute(&stream)
+            .map(|r| r.lang.trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    }
+}
+
+/// Languages Whisper easily mistakes for one another on short or accented
+/// speech. When it names a language the user does not speak, a related one
+/// they do speak is taken instead.
+const RELATED: &[&[&str]] = &[
+    &["ar", "fa", "ur", "ps", "he", "mt", "so"],
+    &["en", "cy", "jw", "haw", "la"],
+    &["de", "nl", "lb", "af", "yi"],
+    &["es", "pt", "gl", "ca", "it"],
+    &["fr", "ca", "oc", "br"],
+    &["ru", "uk", "be", "bg", "sr", "mk", "kk"],
+    &["hr", "sr", "bs", "sl"],
+    &["no", "nn", "da", "sv"],
+    &["hi", "ur", "mr", "ne", "pa"],
+    &["zh", "yue", "ja"],
+    &["ms", "id", "tl", "jw", "su"],
+];
+
+/// Picks which of `candidates` an utterance is in, from what Whisper heard:
+/// the heard language when the user speaks it, else a related one they speak,
+/// else `fallback` (the previous utterance's language) when there is one,
+/// else the first candidate.
+pub fn choose_language<'a>(
+    heard: &str,
+    candidates: &'a [String],
+    fallback: Option<&'a str>,
+) -> &'a str {
+    if let Some(c) = candidates.iter().find(|c| c.as_str() == heard) {
+        return c;
+    }
+    for group in RELATED.iter().filter(|g| g.contains(&heard)) {
+        if let Some(c) = candidates.iter().find(|c| group.contains(&c.as_str())) {
+            return c;
+        }
+    }
+    fallback
+        .filter(|f| candidates.iter().any(|c| c == f))
+        .or(candidates.first().map(|c| c.as_str()))
+        .unwrap_or("")
 }
 
 #[cfg(test)]
@@ -473,6 +610,56 @@ mod tests {
     }
 
     #[test]
+    fn parakeet_and_qwen3_are_recognised() {
+        let p = folder(
+            "parakeet-tdt-v3",
+            &[
+                "encoder.int8.onnx",
+                "decoder.int8.onnx",
+                "joiner.int8.onnx",
+                "tokens.txt",
+            ],
+        );
+        assert_eq!(
+            detect(&p.path().join("parakeet-tdt-v3")).unwrap().kind,
+            Kind::NemoTransducer
+        );
+        let q = folder(
+            "qwen3-asr-0.6b",
+            &[
+                "conv_frontend.onnx",
+                "encoder.int8.onnx",
+                "decoder.int8.onnx",
+            ],
+        );
+        let dir = q.path().join("qwen3-asr-0.6b");
+        // Without its tokenizer it is not a model.
+        assert!(detect(&dir).is_none());
+        std::fs::create_dir_all(dir.join("tokenizer")).unwrap();
+        std::fs::write(dir.join("tokenizer").join("vocab.json"), b"{}").unwrap();
+        let f = detect(&dir).unwrap();
+        assert_eq!(f.kind, Kind::Qwen3Asr);
+        assert!(f.tokens.ends_with("tokenizer"));
+        assert!(f.preprocessor.unwrap().ends_with("conv_frontend.onnx"));
+        assert!(f.encoder.unwrap().ends_with("encoder.int8.onnx"));
+    }
+
+    #[test]
+    fn chooses_among_the_spoken_languages() {
+        let langs = vec!["en".to_string(), "ar".to_string()];
+        assert_eq!(choose_language("ar", &langs, None), "ar");
+        assert_eq!(choose_language("en", &langs, Some("ar")), "en");
+        // Arabic heard as Persian or Urdu is still Arabic.
+        assert_eq!(choose_language("fa", &langs, None), "ar");
+        assert_eq!(choose_language("ur", &langs, Some("en")), "ar");
+        // Unrelated: the previous utterance's language, else the first one.
+        assert_eq!(choose_language("ko", &langs, Some("ar")), "ar");
+        assert_eq!(choose_language("ko", &langs, None), "en");
+        assert_eq!(choose_language("", &langs, Some("de")), "en");
+        assert_eq!(choose_language("ar", &[], None), "");
+    }
+
+    #[test]
     fn single_file_models_are_known_by_their_folder_name() {
         let d = folder(
             "sherpa-onnx-dolphin-base-ctc-multi-lang-int8",
@@ -510,7 +697,7 @@ mod tests {
             "cpu"
         };
         let opts = EngineOptions {
-            threads: 2,
+            threads: crate::hardware::detect().inference_threads(),
             language: String::new(),
             provider,
         };

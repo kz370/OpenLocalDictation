@@ -8,10 +8,12 @@ export type Update = (m: (d: Settings) => void) => void;
 
 export const languageOptions: SearchOption[] = [
   { value: "auto", label: "Automatic (detect)" },
+  { value: "mix", label: "Mixed languages" },
   ...KNOWN_LANGUAGES.map((l) => ({ value: l.code, label: l.name === l.native ? l.name : `${l.name} · ${l.native}` })),
 ];
 
 export const langLabel = (code: string) => {
+  if (code === "mix") return "Mixed languages";
   const l = KNOWN_LANGUAGES.find((k) => k.code === code);
   return l ? (l.name === l.native ? l.name : `${l.name} · ${l.native}`) : code;
 };
@@ -26,13 +28,15 @@ export const deviceLabel = (m: LoadedModel) => (m.device === "gpu" ? "GPU (CUDA)
 
 /**
  * The model used for every language: the chosen one if present, else the
- * largest downloaded one, else the first model found in the folder. Same rule
+ * largest downloaded Whisper, else the last downloaded model, else the first model found in the folder. Same rule
  * as the backend.
  */
 export function resolveActiveModel(models: ModelEntry[], settings: Settings): string | undefined {
   const installed = models.filter((m) => m.installed);
   const downloaded = installed.filter((m) => !m.custom);
-  return installed.find((m) => m.id === settings.model)?.id ?? downloaded[downloaded.length - 1]?.id ?? installed[0]?.id;
+  // The largest Whisper first: the other families are language-specific.
+  const whisper = downloaded.filter((m) => m.kind === "Whisper");
+  return installed.find((m) => m.id === settings.model)?.id ?? whisper[whisper.length - 1]?.id ?? downloaded[downloaded.length - 1]?.id ?? installed[0]?.id;
 }
 
 /** The models in memory now (they load at start-up and at takes, so the list changes while dictating); polled while the page is open. */

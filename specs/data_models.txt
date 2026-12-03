@@ -3,10 +3,12 @@ DATA MODELS — Open Local Dictation v0.1.0
 All wire types are camelCase JSON. Rust definitions are in src-tauri/src, TypeScript mirrors in src/types.ts.
 
 Settings (settings.rs, stored in <data>\settings.json; unknown/missing fields fall back to defaults; sanitize() runs on load and save)
-  model                string   ""                      "" = best available; else a catalog id (whisper-tiny|base|small|turbo, moonshine-base-ar) or "custom:<folder path>"
+  model                string   ""                      "" = best available; else a catalog id (whisper-tiny|base|small|turbo, moonshine-base-ar, parakeet-tdt-v3) or "custom:<folder path>"
   modelsDir            string   ""                      "" = <data>\models; set only by models_set_dir
   device               string   "gpu"                   "gpu" | "cpu"; GPU only takes effect once the CUDA pack is installed and the app restarted
-  language             string   "auto"                  "auto" or a Whisper language code (lower case)
+  language             string   "auto"                  "auto", "mix" (mixed-language takes, see mixLanguages) or a Whisper language code (lower case)
+  mixLanguages         string[] []                      languages a "mix" take chooses between; each utterance goes to its language's model. Deduped; "", "auto", "mix" dropped.
+                                                        "mix" with one language = that language; with none = "auto" (Settings::decode_language, mix_candidates)
   shownLanguages       string[] []                      language codes listed in the overlay menu; empty = all (deduped on sanitize)
   microphone           string?  null                    null = system default input
   shortcut             string   "CommandOrControl+Alt+Space"
@@ -29,7 +31,7 @@ Settings (settings.rs, stored in <data>\settings.json; unknown/missing fields fa
   hiddenModels         string[] []                     model ids hidden from the Settings lists (stay installed; only the list changes)
   userModels           string[] []                     folders added with "Add your own model" (set by models_add_own only; save_settings keeps them)
   autoLoadModels       string[]? null                  model ids loaded when the app starts; null = never chosen: the default model and the one for the dictation language
-  languageModels       map<string,string> {}            model id per language code; a language without an entry (and "auto") uses `model`; empty/"auto" keys and empty ids are dropped by sanitize
+  languageModels       map<string,string> {}            model id per language code; a language without an entry (and "auto") uses `model`; empty/"auto"/"mix" keys and empty ids are dropped by sanitize. A mixed take uses each language's entry (Settings::model_for)
   taskbarWidget        bool     false                   mic button inside the Windows taskbar (bottom taskbar only); the pill opens above it, and the app's own floating circle/pill is not shown while it is on
   taskbarWidgetX       i32?     null                    taskbar button position: logical px from the taskbar's left edge; null until first placed, then fixed (set by dragging or by the first default placement), clamped 0 .. 16000
   overlayHorizontalOnly bool    true                    overlay drags sideways only and stays just above the taskbar (y is re-docked on show)
@@ -66,11 +68,18 @@ Catalog (models.rs, CATALOG; HF = https://huggingface.co/csukuangfj)
   whisper-turbo  sherpa-onnx-whisper-turbo  turbo   674 716 297 B b02dcdf5…8b   361 080 764 B 20accd02…1547   ≈ 1 035.8 MB   (large-v3 turbo)
   tokens.txt for all four: 816 730 B, SHA-256 b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126
   URL pattern: {HF}/{repo}/resolve/main/{prefix}-encoder.int8.onnx | -decoder.int8.onnx | -tokens.txt
+  moonshine-base-ar  csukuangfj2/sherpa-onnx-moonshine-base-ar-quantized-2026-02-27  encoder_model.ort, decoder_model_merged.ort, tokens.txt  ≈ 141 MB
+  parakeet-tdt-v3    csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 (NVIDIA Parakeet TDT 0.6B v3, kind "Parakeet")
+                     encoder.int8.onnx 652 282 294 B 1afbe69c…c479 · decoder.int8.onnx 11 845 274 B 0222a861…c0b5
+                     joiner.int8.onnx 6 355 277 B cbd02f36…fc98 · tokens.txt 93 939 B d5854467…c35d   ≈ 670.6 MB
+                     25 European languages (no Arabic), punctuation and capitals, detects the language itself; loaded with model_type "nemo_transducer"
 
 On-disk layout
   <models root>/stt/<catalog id>/{encoder.int8.onnx, decoder.int8.onnx, tokens.txt, .complete}   (root named "stt" -> <root>/<id>)
   <models root>/<any folder>/ or <models root>/stt/<any folder>/ holding encoder*.onnx + decoder*.onnx + *tokens.txt and NO file with "joiner" in its name  ->  custom model
-  A catalog id counts as installed when its folder has .complete OR looks like a valid folder of the model's family (Whisper or Moonshine, either layout)
+  A catalog id counts as installed when its folder has .complete OR looks like a valid folder of the model's family (Whisper, Moonshine or Parakeet, either layout)
+  A transducer folder whose name contains "parakeet" or "nemo" is a NeMo transducer (kind "Parakeet"); one with conv_frontend + encoder + decoder
+  + tokenizerocab.json is Qwen3-ASR (kind "Qwen3-ASR", add-your-own only)
   <data>\vad\silero_vad.onnx           embedded in the exe (629 KB), written on start
   <data>\settings.json
   <data>\gpu\cuda-1.13.8\*.dll         CUDA pack + a copy of the exe; <data>\gpu\launcher (path of the installed exe); <data>\gpu\starting (crash guard)
@@ -79,13 +88,20 @@ On-disk layout
 
 Model selection (ModelStore::resolve)
   1) settings.model if it is an installed catalog id   2) a custom model with that id
-  3) the largest installed Whisper catalog model (turbo > small > base > tiny; Moonshine only if no Whisper is installed)   4) the first custom model (alphabetical)
+  3) the largest installed Whisper catalog model (turbo > small > base > tiny; Moonshine/Parakeet only if no Whisper is installed)   4) the first custom model (alphabetical)
 
 CUDA pack (gpu.rs)
   PACK_VERSION 1.13.8 (must equal the sherpa-onnx crate version). Required files: onnxruntime.dll, onnxruntime_providers_cuda.dll,
   sherpa-onnx-c-api.dll, cudart64_12.dll, cublas64_12.dll, cublasLt64_12.dll, cudnn64_9.dll (+ the other cuDNN parts).
   Sources: sherpa-onnx GPU archive from GitHub releases; cudart / cuBLAS / cuDNN from NVIDIA redistributables. Total ≈ 1.7 GB.
   Reuse: %APPDATA%\com.localassistant.app\gpu\cuda-1.13.8 (Open Local Assistant) is hard-linked, copied when linking fails.
+
+Mixed-language take (language "mix", 2+ mixLanguages)
+  Language detector: the smallest installed Whisper (catalog tiny > base > small > turbo, then a custom Whisper folder; ModelStore::smallest_whisper)
+  run as sherpa-onnx SpokenLanguageIdentification (engine::LanguageId). Per utterance: utterances under 1 s keep the previous language; else
+  engine::choose_language(heard, mixLanguages, previous): the heard code if chosen, else a chosen code from the same RELATED group
+  (ar~fa/ur/ps/he/mt/so, de~nl/lb/af/yi, es~pt/gl/ca/it, ru~uk/be/bg/sr/mk/kk, hi~ur/mr/ne/pa, ...), else previous, else the first.
+  Measured on CPU (12 threads, Whisper tiny): detection 120-260 ms per utterance.
 
 Constants
   Audio: 16 kHz mono, 100 Hz one-pole high-pass, level = RMS mapped -60..0 dB, spectrum = 24 log bands 80 Hz..4 kHz.

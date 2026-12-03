@@ -9,7 +9,7 @@ import { Card, Row } from "../../components/layout";
 import { RowMenu } from "../../components/RowMenu";
 import { deviceLabel, percent, resolveActiveModel, shortModel, useLoadedModels, type Update } from "./shared";
 
-/** The catalog models (Whisper, Moonshine): pick one, load it, or download it. The app never deletes models. */
+/** The catalog models (Whisper, Moonshine, Parakeet): pick one, load it, or download it. The app never deletes models. */
 function ModelCard({ settings, update }: { settings: Settings; update: Update }) {
   const [models, setModels] = useState<ModelEntry[] | null>(null);
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({});
@@ -52,9 +52,10 @@ function ModelCard({ settings, update }: { settings: Settings; update: Update })
   const shownModels = all.filter((m) => !hiddenIds.includes(m.id));
   const hiddenModels = all.filter((m) => hiddenIds.includes(m.id));
   const setHidden = (id: string, hide: boolean) => update((d) => void (d.hiddenModels = hide ? [...new Set([...(d.hiddenModels ?? []), id])] : (d.hiddenModels ?? []).filter((x) => x !== id)));
-  // Same rule as the backend when the user never chose: the default model and the one for the dictation language.
-  const languageModelId = installed.find((m) => m.id === settings.languageModels?.[settings.language])?.id;
-  const autoIds: string[] = settings.autoLoadModels ?? [...new Set([active, languageModelId].filter((x): x is string => !!x))];
+  // Same rule as the backend when the user never chose: the default model, the one for the dictation language and, for Mixed, each mixed language's.
+  const mixing = settings.language === "mix" && (settings.mixLanguages ?? []).length >= 2;
+  const languageIds = (mixing ? settings.mixLanguages : [settings.language]).map((c) => installed.find((m) => m.id === settings.languageModels?.[c])?.id ?? (mixing ? active : undefined));
+  const autoIds: string[] = settings.autoLoadModels ?? [...new Set([active, ...languageIds].filter((x): x is string => !!x))];
   const setAuto = (id: string, on: boolean) => update((d) => void (d.autoLoadModels = on ? [...new Set([...autoIds, id])] : autoIds.filter((x) => x !== id)));
   const foldersShown = foldersOpen || (models !== null && installed.length === 0);
 

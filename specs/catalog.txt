@@ -16,9 +16,9 @@ lib.rs             :: retry_dictation — discards review or running take (retra
 lib.rs             :: hide_overlay_later, retract_live_typed, retract_in_background, startup_delay — overlay linger, erase typed text, --delay parsing.
 state.rs           :: AppState, AppPaths, ReviewPending — shared state (settings, models, stt, voice, hardware, downloads, dictation flags, live typer, review, target hwnd).
 errors.rs          :: AppError (+ code()), AppResult — wire form {code, detail}.
-settings.rs        :: Settings, SettingsStore{load,get,update}, read, write_device — settings.json with sanitize().
-models.rs          :: CATALOG, CatalogModel, RemoteFile, find, ModelStore{set_user_dirs,custom_models} — five models (Whisper tiny, base, small, large-v3 turbo; Moonshine base Arabic, `.ort`, CPU only) with a `kind` and pinned SHA-256, each downloaded file by file from its Hugging Face `owner/name` repo; any other model is the user's own (found in the models folder or added by hand) and is listed as a custom model.
-models.rs          :: ModelStore{new,with_vad_dir,root,set_root,model_dir,installed_dir,is_installed,installed_ids,custom_models,resolve,install_bundled_vad,install} — folder handling, detection, consented download.
+settings.rs        :: Settings{effective_mini,effective_model,model_for,mix_candidates,decode_language,sanitize}, SettingsStore{load,get,update}, read, write_device — settings.json with sanitize(); language "mix" + mix_languages for mixed-language takes.
+models.rs          :: CATALOG, CatalogModel, RemoteFile, find, ModelStore{set_user_dirs,custom_models} — six models (Whisper tiny, base, small, large-v3 turbo; Moonshine base Arabic, `.ort`, CPU only; NVIDIA Parakeet TDT 0.6B v3, `parakeet-tdt-v3`) with a `kind` and pinned SHA-256, each downloaded file by file from its Hugging Face `owner/name` repo; any other model is the user's own (found in the models folder or added by hand) and is listed as a custom model.
+models.rs          :: ModelStore{new,with_vad_dir,root,set_root,model_dir,installed_dir,is_installed,installed_ids,custom_models,resolve,smallest_whisper,install_bundled_vad,install} — folder handling, detection, consented download.
 models.rs          :: Resolved, CustomModel, ModelEntry, DownloadProgress — result and wire types.
 models.rs          :: is_family_folder, safe_join, extract_tar_bz2 — model-family folder test, path-traversal guard, bz2 extraction for the GPU pack.
 gpu.rs             :: activate_early, activate, stage_executable, supervise (debug) — relaunch from the CUDA pack folder; crash guard.
@@ -52,9 +52,9 @@ typing.rs          :: insert_text, finalize_text, type_text, key_events::type_ch
 audio/mod.rs       :: level, spectrum, HighPassFilter, STT_SAMPLE_RATE — meter maths.
 audio/capture.rs   :: Capture{start,stop}, CaptureEvent — cpal microphone thread, retry on dead start, resample to 16 kHz.
 audio/devices.rs   :: list_inputs, input_device, AudioDevice, is_loopback_name — microphone discovery without loopback devices.
-stt/mod.rs         :: SttService{is_ready,with_recognizer,load_model,unload_model,unload,preload,loaded_models -> LoadedModel{id,name,kind,device,gpu_blocked,language}} — several recognizers in memory (entries keyed by folder+provider), model chosen by Settings::effective_model; whisper_language, clean_transcript; Whisper language switched in place.
-stt/engine.rs      :: Kind (Whisper, Moonshine v1/v2, Transducer, NeMo CTC, Dolphin, SenseVoice, Paraformer, Omnilingual, Zipformer CTC), ModelFiles{cpu_only}, detect (family from file names, single-file models from the folder name), create, set_language (Whisper only), Recognizer, EngineOptions — sherpa-onnx offline models; raw C call for language switch.
-stt/session.rs     :: VoiceSessions{start,stop,is_active,is_transcribing,cancel_transcription}, VoiceEvent, SessionCtx, SilenceGuard — one listening session, VAD + worker transcription.
+stt/mod.rs         :: SttService{is_ready,with_recognizer,prepare,transcribe_mixed,language_id,load_model,unload_model,unload,preload,loaded_models -> LoadedModel{id,name,kind,device,gpu_blocked,language}} — several recognizers in memory (entries keyed by folder+provider), model chosen by Settings::effective_model (mixed takes: per utterance, Settings::model_for the detected language); language detector kept like a model; whisper_language, clean_transcript; Whisper language switched in place.
+stt/engine.rs      :: Kind (Whisper, Moonshine v1/v2, Transducer, NeMo transducer "Parakeet", Qwen3-ASR, NeMo CTC, Dolphin, SenseVoice, Paraformer, Omnilingual, Zipformer CTC), ModelFiles{cpu_only}, detect (family from file names, single-file models from the folder name), create, set_language (Whisper only), Recognizer, EngineOptions, LanguageId (Whisper spoken-language identification), choose_language + RELATED (pick among the mixed languages), NEEDS_WHISPER — sherpa-onnx offline models; raw C call for language switch.
+stt/session.rs     :: VoiceSessions{start,stop,is_active,is_transcribing,cancel_transcription}, VoiceEvent, SessionCtx, SilenceGuard, Decode — one listening session, VAD + worker transcription through a Decode closure (one recognizer, or SttService::transcribe_mixed for a mixed take).
 commands.rs        :: 25 IPC commands (see api_reference.md).
 
 ------------------------------------------------------------------------------
@@ -70,7 +70,7 @@ pages/Overlay.tsx              :: Overlay — states, live text, spectrum, targe
 pages/Settings.tsx             :: SettingsPage - frameless title bar, sidebar + content column, Saved chip, Ctrl+1..6, sidebar search (INDEX), attention dots, banners.
 pages/settings/Home.tsx        :: HomePage - status cards (model, shortcut, language, microphone with MicTest level meter), first-run download call to action.
 pages/settings/Models.tsx      :: ModelsPage - ModelCard (In use / Use / Load / Unload / Download, row menu with auto-load and hide, collapsible folder and own model), ProcessingCard (CPU/GPU, CUDA).
-pages/settings/Languages.tsx   :: LanguagesPage - dictation language, LanguageFilter, LanguageModelsCard (a model per language, one drop-down per row).
+pages/settings/Languages.tsx   :: LanguagesPage - dictation language, LanguagePicker (tick-languages dialog), LanguageFilter, MixLanguages (languages of a mixed take), LanguageModelsCard (a model per language, one drop-down per row; mixed languages listed first).
 pages/settings/Dictation.tsx   :: DictationPage - shortcut, behaviour, microphone, review, insert method, trailing space.
 pages/settings/OverlaySettings.tsx :: OverlayPage - Appearance, Always available, Position cards; one combined Reset position.
 pages/settings/AppSettings.tsx :: AppPage - start with Windows, theme, logs.
