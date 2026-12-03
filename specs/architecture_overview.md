@@ -28,7 +28,7 @@ Tauri backend (Rust, src-tauri/src)
   lib.rs       ── dictation flow: voice events → run_dictation → insert / review
   shortcuts.rs ── global hotkey, Esc watcher, review keys
   window.rs    ── overlay + settings windows, target-app capture
-  stt/         ── SttService (Whisper), VoiceSessions (VAD + worker), engine (sherpa-onnx)
+  stt/         ── SttService (Whisper, Parakeet, Moonshine; mixed-language routing), VoiceSessions (VAD + worker), engine (sherpa-onnx, language ID)
   audio/       ── cpal microphone capture, 16 kHz mono, level + spectrum
   typing.rs    ── LiveTyper, scancode typing, paste
   models.rs    ── catalog, ModelStore, downloads, custom-model detection

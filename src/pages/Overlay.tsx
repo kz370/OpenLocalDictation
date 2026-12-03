@@ -949,12 +949,15 @@ export function Overlay() {
     : mode === "toggle" ? t("overlay.hintToggle") : t("overlay.hint");
   const language = useSettings((st) => st.settings?.language || "auto");
   const shown = useSettings((st) => st.settings?.shownLanguages);
+  const mixed = useSettings((st) => st.settings?.mixLanguages);
   const languageOptions = useMemo(
     () => [
       { value: "auto", short: t("overlay.auto"), name: t("app.automatic") },
+      // Offered once two or more languages are chosen for it in Settings.
+      ...((mixed?.length ?? 0) >= 2 || language === "mix" ? [{ value: "mix", short: t("overlay.mix"), name: (mixed?.length ?? 0) >= 2 ? `${t("overlay.mixed")} · ${mixed!.map((c) => c.toUpperCase()).join(" + ")}` : t("overlay.mixed") }] : []),
       ...KNOWN_LANGUAGES.filter((l) => !shown?.length || shown.includes(l.code) || l.code === language).map((l) => ({ value: l.code, short: l.code.toUpperCase(), name: l.name === l.native ? l.name : `${l.name} · ${l.native}` })),
     ],
-    [shown, language]
+    [shown, mixed, language]
   );
   // The taskbar button's right-click menu lists the same languages.
   useEffect(() => {

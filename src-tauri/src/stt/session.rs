@@ -1,9 +1,9 @@
 //! One dictation listening session: microphone -> voice-activity detector ->
 //! Whisper. The detector splits speech into utterances; each finished one is
 //! transcribed on a worker and shown at once, so the overlay updates while the
-//! user is still talking.
+//! user is still talking. In a mixed-language take each utterance first gets
+//! its language, then goes to that language's model.
 
-use super::engine::Recognizer;
 use super::SttService;
 use crate::audio::capture::{Capture, CaptureEvent};
 use crate::errors::{AppError, AppResult};
@@ -232,12 +232,44 @@ fn run_session(
     let Some(backlog) = ctx.warm_up(stt, rx) else {
         return;
     };
-    let result = stt.with_recognizer(&ctx.settings, |rec| ctx.run(rec, rx, vad, backlog));
+    let settings = &ctx.settings;
+    let result = match settings.mix_candidates() {
+        None => stt.with_recognizer(settings, |rec| {
+            ctx.run(&|s: &[f32]| rec.transcribe(s), rx, vad, backlog)
+        }),
+        Some(languages) => {
+            tracing::info!(languages = ?languages, "mixed-language take");
+            // The language of the last utterance: very short ones keep it.
+            let previous: Mutex<Option<String>> = Mutex::new(None);
+            let reported = AtomicBool::new(false);
+            let decode = |s: &[f32]| {
+                let mut last = previous.lock().unwrap_or_else(|p| p.into_inner());
+                match stt.transcribe_mixed(settings, languages, last.as_deref(), s) {
+                    Ok((text, language)) => {
+                        *last = Some(language);
+                        text
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "mixed utterance could not be decoded");
+                        if !reported.swap(true, Ordering::Relaxed) {
+                            ctx.error(e.code(), &e.to_string());
+                        }
+                        String::new()
+                    }
+                }
+            };
+            ctx.run(&decode, rx, vad, backlog);
+            Ok(())
+        }
+    };
     if let Err(e) = result {
         tracing::warn!(error = %e, "speech session could not start");
         ctx.error(e.code(), &e.to_string());
     }
 }
+
+/// Turns one utterance (16 kHz mono) into text.
+type Decode<'a> = &'a (dyn Fn(&[f32]) -> String + Sync);
 
 fn create_vad(
     path: &std::path::Path,
@@ -324,7 +356,7 @@ impl SessionCtx {
     fn warm_up(&self, stt: &SttService, rx: &Receiver<CaptureEvent>) -> Option<Vec<f32>> {
         let settings = &self.settings;
         std::thread::scope(|scope| {
-            let loading = scope.spawn(move || stt.with_recognizer(settings, |_| ()));
+            let loading = scope.spawn(move || stt.prepare(settings));
             let mut backlog = Vec::new();
             let mut failed = false;
             while !loading.is_finished() {
@@ -361,7 +393,7 @@ impl SessionCtx {
     /// processed first, even when the user already stopped.
     fn run(
         &self,
-        rec: &Recognizer,
+        decode: Decode,
         rx: &Receiver<CaptureEvent>,
         vad: sherpa_onnx::VoiceActivityDetector,
         backlog: Vec<f32>,
@@ -385,7 +417,7 @@ impl SessionCtx {
             scope.spawn(move || {
                 for segment in seg_rx {
                     if text_tx
-                        .send(super::clean_transcript(&rec.transcribe(&segment)))
+                        .send(super::clean_transcript(&decode(&segment)))
                         .is_err()
                     {
                         break;
@@ -473,10 +505,7 @@ impl SessionCtx {
                 append(&mut committed, &text);
             }
             if buffer.len() as u64 * 1000 / 16_000 >= super::MIN_AUDIO_MS {
-                append(
-                    &mut committed,
-                    &super::clean_transcript(&rec.transcribe(&buffer)),
-                );
+                append(&mut committed, &super::clean_transcript(&decode(&buffer)));
             }
             // Cancelled while transcribing (new dictation started): drop the text.
             if self.discard.load(Ordering::Relaxed) {

@@ -147,6 +147,7 @@ mod label_tests {
     #[test]
     fn the_indicator_says_auto_or_the_code_in_capitals() {
         assert_eq!(language_label("auto"), "AUTO");
+        assert_eq!(language_label("mix"), "MIX");
         assert_eq!(language_label(""), "AUTO");
         assert_eq!(language_label("en"), "EN");
         assert_eq!(language_label("ar"), "AR");

@@ -1,4 +1,6 @@
 //! Local speech-to-text (Whisper, or a model the user added). Audio never leaves the machine.
+//! Mixed-language takes identify each utterance's language and decode it with
+//! that language's model (`transcribe_mixed`).
 
 pub mod engine;
 pub mod session;
@@ -7,7 +9,7 @@ use crate::errors::{AppError, AppResult};
 use crate::hardware::HardwareInfo;
 use crate::models::ModelStore;
 use crate::settings::Settings;
-use engine::{EngineOptions, ModelFiles, Recognizer};
+use engine::{EngineOptions, LanguageId, ModelFiles, Recognizer};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -50,6 +52,9 @@ pub struct SttService {
     entries: Mutex<Vec<Arc<Entry>>>,
     /// Serializes loading, so a preload and a take never load the same model twice.
     load_lock: Mutex<()>,
+    /// The language identifier of mixed-language takes and the Whisper folder
+    /// it was built from; loaded on first use, kept like the models.
+    lid: Mutex<Option<(std::path::PathBuf, Arc<LanguageId>)>>,
 }
 
 /// Minimum audio length worth transcribing (models hallucinate on near-silence).
@@ -58,7 +63,7 @@ pub const MIN_AUDIO_MS: u64 = 350;
 /// "auto" lets Whisper detect the language; anything else is a language code.
 pub fn whisper_language(setting: &str) -> String {
     match setting.trim() {
-        "auto" | "" => String::new(),
+        "auto" | "mix" | "" => String::new(),
         code => code.to_ascii_lowercase(),
     }
 }
@@ -70,6 +75,7 @@ impl SttService {
             hw,
             entries: Mutex::new(Vec::new()),
             load_lock: Mutex::new(()),
+            lid: Mutex::new(None),
         }
     }
 
@@ -94,6 +100,7 @@ impl SttService {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+        *self.lid.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Frees one model's memory. A take that is decoding with it right now
@@ -119,7 +126,11 @@ impl SttService {
                 .collect(),
             None => {
                 let mut v: Vec<String> = Vec::new();
-                for chosen in [settings.effective_model(), settings.model.as_str()] {
+                let mixed = settings.mix_candidates().unwrap_or_default();
+                let chosen = [settings.effective_model(), settings.model.as_str()]
+                    .into_iter()
+                    .chain(mixed.iter().map(|l| settings.model_for(l)));
+                for chosen in chosen {
                     if let Some(m) = self.store.resolve(chosen) {
                         if !v.contains(&m.id) {
                             v.push(m.id);
@@ -134,6 +145,99 @@ impl SttService {
                 tracing::warn!(error = %e, "could not preload a speech model");
             }
         }
+        if settings.mix_candidates().is_some() {
+            if let Err(e) = self.language_id(settings) {
+                tracing::warn!(error = %e, "could not preload the language detector");
+            }
+        }
+    }
+
+    /// Loads everything a take with these settings needs: the model for the
+    /// language, or for a mixed take every language's model and the language
+    /// detector. Blocks for the load; run it on a thread.
+    pub fn prepare(&self, settings: &Settings) -> AppResult<()> {
+        let Some(languages) = settings.mix_candidates() else {
+            return self.with_recognizer(settings, |_| ());
+        };
+        self.language_id(settings)?;
+        for language in languages {
+            self.with_model_in(settings, settings.model_for(language), language, |_| ())?;
+        }
+        Ok(())
+    }
+
+    /// The language identifier, built from the smallest Whisper on first use.
+    fn language_id(&self, settings: &Settings) -> AppResult<Arc<LanguageId>> {
+        let whisper = self
+            .store
+            .smallest_whisper()
+            .ok_or_else(|| AppError::Stt(engine::NEEDS_WHISPER.into()))?;
+        let mut guard = self.lid.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((dir, lid)) = guard.as_ref() {
+            if *dir == whisper.dir {
+                return Ok(lid.clone());
+            }
+        }
+        let files = engine::detect(&whisper.dir).ok_or_else(|| {
+            AppError::Stt(format!(
+                "{} is incomplete; download it again in Settings",
+                whisper.name
+            ))
+        })?;
+        // A small Whisper's single encoder pass is quick on the CPU; the GPU is
+        // used only when the take's models run there too.
+        let provider = if settings.device == "cpu" {
+            "cpu"
+        } else {
+            crate::gpu::provider()
+        };
+        let started = Instant::now();
+        let lid = Arc::new(LanguageId::create(
+            &files,
+            self.hw.inference_threads(),
+            provider,
+        )?);
+        tracing::info!(
+            model = %whisper.id,
+            provider,
+            ms = started.elapsed().as_millis() as u64,
+            "language detector loaded"
+        );
+        *guard = Some((whisper.dir, lid.clone()));
+        Ok(lid)
+    }
+
+    /// Transcribes one utterance of a mixed take: finds which of `languages`
+    /// it is in (`previous` breaks ties and covers clips too short to tell),
+    /// then decodes it with that language's model. Returns the text and the
+    /// language chosen.
+    pub fn transcribe_mixed(
+        &self,
+        settings: &Settings,
+        languages: &[String],
+        previous: Option<&str>,
+        samples: &[f32],
+    ) -> AppResult<(String, String)> {
+        let started = Instant::now();
+        let language = match previous {
+            // Under a second Whisper guesses; keep the language of the last one.
+            Some(p) if samples.len() < 16_000 => p.to_string(),
+            _ => {
+                let heard = self.language_id(settings)?.identify(samples);
+                engine::choose_language(&heard, languages, previous).to_string()
+            }
+        };
+        let detected_ms = started.elapsed().as_millis() as u64;
+        let text = self.with_model_in(settings, settings.model_for(&language), &language, |r| {
+            r.transcribe(samples)
+        })?;
+        tracing::debug!(
+            language = %language,
+            detect_ms = detected_ms,
+            total_ms = started.elapsed().as_millis() as u64,
+            "mixed utterance decoded"
+        );
+        Ok((text, language))
     }
 
     /// Loads one model now (the Load button), on the current device. Blocks for
@@ -168,6 +272,17 @@ impl SttService {
         chosen: &str,
         f: impl FnOnce(&Recognizer) -> R,
     ) -> AppResult<R> {
+        self.with_model_in(settings, chosen, &settings.decode_language(), f)
+    }
+
+    /// `with_model` for a given language ("auto" = detect).
+    fn with_model_in<R>(
+        &self,
+        settings: &Settings,
+        chosen: &str,
+        language: &str,
+        f: impl FnOnce(&Recognizer) -> R,
+    ) -> AppResult<R> {
         let model = self.store.resolve(chosen).ok_or_else(|| {
             AppError::Stt(
                 "no speech model is installed; open Settings and download a model, or add your own"
@@ -186,7 +301,7 @@ impl SttService {
         let opts = EngineOptions {
             threads: self.hw.inference_threads(),
             language: if files.kind.takes_language() {
-                whisper_language(&settings.language)
+                whisper_language(language)
             } else {
                 String::new()
             },
@@ -356,6 +471,60 @@ mod tests {
         assert_eq!(whisper_language("auto"), "");
         assert_eq!(whisper_language(""), "");
         assert_eq!(whisper_language("AR"), "ar");
+    }
+
+    /// A mixed take on real models: `LA_TEST_MODELS_ROOT` is a models folder
+    /// with a Whisper (the language detector) and `moonshine-base-ar`;
+    /// `LA_TEST_EXTRA_MODEL` an English/German model folder (Parakeet);
+    /// `LA_TEST_WAVS` the utterances (16 kHz, 16-bit mono), `;`-separated.
+    #[test]
+    #[ignore = "needs real models: set LA_TEST_MODELS_ROOT, LA_TEST_EXTRA_MODEL, LA_TEST_WAVS"]
+    fn mixed_take_routes_each_utterance() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let store = Arc::new(ModelStore::new(var("LA_TEST_MODELS_ROOT").into()));
+        let extra = std::path::PathBuf::from(var("LA_TEST_EXTRA_MODEL"));
+        store.set_user_dirs(vec![extra.clone()]);
+        let extra_id = format!("custom:{}", extra.display());
+        let svc = SttService::new(store, crate::hardware::detect());
+        let mut settings = Settings {
+            model: "whisper-small".into(),
+            language: "mix".into(),
+            mix_languages: vec!["en".into(), "ar".into(), "de".into()],
+            device: "cpu".into(),
+            ..Settings::default()
+        };
+        settings
+            .language_models
+            .insert("ar".into(), "moonshine-base-ar".into());
+        settings
+            .language_models
+            .insert("en".into(), extra_id.clone());
+        settings.language_models.insert("de".into(), extra_id);
+        let t = Instant::now();
+        svc.prepare(&settings).expect("models load");
+        println!("prepared in {:?}", t.elapsed());
+        let langs = settings.mix_candidates().unwrap().to_vec();
+        let mut previous: Option<String> = None;
+        for wav in var("LA_TEST_WAVS").split(';') {
+            let bytes = std::fs::read(wav).unwrap();
+            let (pairs, _) = bytes[44..].as_chunks::<2>();
+            let samples: Vec<f32> = pairs
+                .iter()
+                .map(|b| i16::from_le_bytes(*b) as f32 / 32768.0)
+                .collect();
+            let t = Instant::now();
+            let heard = svc.language_id(&settings).unwrap().identify(&samples);
+            let detect = t.elapsed();
+            let t = Instant::now();
+            let (text, lang) = svc
+                .transcribe_mixed(&settings, &langs, previous.as_deref(), &samples)
+                .unwrap();
+            println!(
+                "[{lang}] {text:?} in {:?} (detecting {heard} alone: {detect:?})",
+                t.elapsed()
+            );
+            previous = Some(lang);
+        }
     }
 
     #[test]

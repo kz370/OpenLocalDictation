@@ -57,6 +57,7 @@ pub fn save_settings(
         || saved.model != before.model
         || saved.language != before.language
         || saved.language_models != before.language_models
+        || saved.mix_languages != before.mix_languages
         || saved.auto_load_models != before.auto_load_models
     {
         crate::preload_models(&app);

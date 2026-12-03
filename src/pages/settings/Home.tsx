@@ -171,7 +171,7 @@ export function HomePage({ settings, info, gpu, mics, go }: { settings: Settings
           <div className="status-label">
             <Languages size={14} /> Language
           </div>
-          <div className="status-value">{settings.language === "auto" ? "Automatic (detect)" : langLabel(settings.language)}</div>
+          <div className="status-value">{settings.language === "auto" ? "Automatic (detect)" : settings.language === "mix" && (settings.mixLanguages ?? []).length > 0 ? `Mixed: ${settings.mixLanguages.map((c) => c.toUpperCase()).join(" + ")}` : langLabel(settings.language)}</div>
           <span className="row-hint" style={{ margin: 0 }}>
             {Object.keys(settings.languageModels ?? {}).length > 0 ? `${Object.keys(settings.languageModels ?? {}).length} with their own model` : "One model for every language"}
           </span>
