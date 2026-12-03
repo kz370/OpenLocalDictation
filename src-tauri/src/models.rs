@@ -396,9 +396,26 @@ impl ModelStore {
         out
     }
 
+    /// A catalog model's folder that was once listed as the user's own model
+    /// (`custom:<folder>`) is that catalog model now; any other id is kept.
+    pub fn canonical_id(&self, id: &str) -> String {
+        if let Some(dir) = id.strip_prefix("custom:") {
+            let dir = Path::new(dir);
+            if let Some(m) = CATALOG
+                .iter()
+                .find(|m| self.installed_dir(m.id).as_deref() == Some(dir))
+            {
+                return m.id.into();
+            }
+        }
+        id.into()
+    }
+
     /// The chosen model when present, otherwise the best one available: the
     /// largest installed catalog model, then any custom model.
     pub fn resolve(&self, chosen: &str) -> Option<Resolved> {
+        let chosen = self.canonical_id(chosen);
+        let chosen = chosen.as_str();
         if let Some((m, dir)) = find(chosen).and_then(|m| Some((m, self.installed_dir(m.id)?))) {
             return Some(Resolved {
                 id: m.id.into(),
@@ -735,6 +752,24 @@ mod tests {
             std::fs::write(d.join(f), b"x").unwrap();
         }
         assert!(store.is_installed("parakeet-tdt-v3"));
+    }
+
+    #[test]
+    fn an_old_custom_id_of_a_catalog_folder_still_means_that_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path().to_path_buf());
+        for id in ["whisper-small", "moonshine-base-ar"] {
+            std::fs::create_dir_all(store.model_dir(id)).unwrap();
+            std::fs::write(store.model_dir(id).join(COMPLETE_MARKER), b"1").unwrap();
+        }
+        let old = format!("custom:{}", store.model_dir("moonshine-base-ar").display());
+        assert_eq!(store.canonical_id(&old), "moonshine-base-ar");
+        assert_eq!(store.resolve(&old).unwrap().id, "moonshine-base-ar");
+        assert_eq!(
+            store.canonical_id("custom:C:/elsewhere"),
+            "custom:C:/elsewhere"
+        );
+        assert_eq!(store.canonical_id(""), "");
     }
 
     #[test]

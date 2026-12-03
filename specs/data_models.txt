@@ -98,7 +98,7 @@ CUDA pack (gpu.rs)
 
 Mixed-language take (language "mix", 2+ mixLanguages)
   Language detector: the smallest installed Whisper (catalog tiny > base > small > turbo, then a custom Whisper folder; ModelStore::smallest_whisper)
-  run as sherpa-onnx SpokenLanguageIdentification (engine::LanguageId). Per utterance: utterances under 1 s keep the previous language; else
+  run as sherpa-onnx SpokenLanguageIdentification (engine::LanguageId). Pause that ends an utterance: min(silenceMs, 400). Per utterance: under 0.5 s keeps the previous language; else
   engine::choose_language(heard, mixLanguages, previous): the heard code if chosen, else a chosen code from the same RELATED group
   (ar~fa/ur/ps/he/mt/so, de~nl/lb/af/yi, es~pt/gl/ca/it, ru~uk/be/bg/sr/mk/kk, hi~ur/mr/ne/pa, ...), else previous, else the first.
   Measured on CPU (12 threads, Whisper tiny): detection 120-260 ms per utterance.

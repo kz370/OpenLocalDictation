@@ -47,6 +47,9 @@ stt::SttService::transcribe_mixed | calls | settings::Settings::model_for
 stt::SttService::language_id | calls | models::ModelStore::smallest_whisper
 stt::SttService::language_id | calls | stt::engine::LanguageId::create
 stt::SttService::preload | calls | stt::SttService::language_id
+models::ModelStore::resolve | calls | models::ModelStore::canonical_id
+lib::run | calls | settings::Settings::rename_models
+stt::session::create_vad | calls | stt::session::pause_ms
 stt::SttService::with_recognizer | calls | models::ModelStore::resolve
 stt::SttService::with_recognizer | calls | stt::engine::create
 stt::SttService::with_recognizer | calls | stt::engine::set_language

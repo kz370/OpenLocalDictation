@@ -226,6 +226,12 @@ where
                 let _ = tx.send(CaptureEvent::Samples(out));
             },
             move |e| {
+                // An overrun or underrun is a short glitch; the stream goes on,
+                // so it must not end the take.
+                if e.kind() == cpal::ErrorKind::Xrun {
+                    tracing::debug!(error = %e, "microphone audio glitch");
+                    return;
+                }
                 // Reported to the capture thread, which decides whether to
                 // rebuild the stream or pass the failure on to the session.
                 let _ = err_tx.send(e.to_string());
