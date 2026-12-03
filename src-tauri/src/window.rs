@@ -823,6 +823,17 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let w2 = w.clone();
     w.on_window_event(move |e| {
         if let tauri::WindowEvent::Moved(pos) = e {
+            // Anchored to the taskbar button the overlay cannot be dragged, so
+            // any move away from its spot came from Windows. Its window hangs
+            // past the bottom of the screen (the room under the pill), and
+            // Windows pushes such windows back inside the work area (on a
+            // work-area or display change), which left the pill floating
+            // hundreds of px above the taskbar. Put it straight back. Our own
+            // moves land on the spot and change nothing here.
+            if let Some(a) = taskbar_anchor(&h) {
+                reanchor_overlay(&h, &w2, &a, (pos.x, pos.y));
+                return;
+            }
             if now_ms() < SUPPRESS_UNTIL.load(Ordering::Relaxed) {
                 return;
             }
@@ -835,6 +846,58 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
     });
     Ok(w)
+}
+
+/// Snap-backs are capped at `REANCHOR_MAX` per `REANCHOR_SPAN_MS`, so the app
+/// never fights Windows over the window in a tight loop. Main thread only.
+static REANCHOR_SPAN_START: AtomicU64 = AtomicU64::new(0);
+static REANCHOR_COUNT: AtomicU32 = AtomicU32::new(0);
+const REANCHOR_SPAN_MS: u64 = 1000;
+const REANCHOR_MAX: u32 = 4;
+
+/// Whether a window at `pos` is off its anchored spot `want` by more than
+/// rounding.
+fn off_anchor(pos: (i32, i32), want: (i32, i32)) -> bool {
+    (pos.0 - want.0).abs() > 2 || (pos.1 - want.1).abs() > 2
+}
+
+/// Moves the visible anchored overlay back above the taskbar button when
+/// something else moved it. Runs on the main thread (window events do).
+fn reanchor_overlay(
+    app: &AppHandle,
+    w: &WebviewWindow,
+    a: &crate::taskbar::Anchor,
+    pos: (i32, i32),
+) {
+    if !MINI.load(Ordering::Relaxed) || !w.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Some(((x, y), (ax, ay))) = anchored_position(w, a) else {
+        return;
+    };
+    if !off_anchor(pos, (x, y)) {
+        return;
+    }
+    let now = now_ms();
+    if now >= REANCHOR_SPAN_START.load(Ordering::Relaxed) + REANCHOR_SPAN_MS {
+        REANCHOR_SPAN_START.store(now, Ordering::Relaxed);
+        REANCHOR_COUNT.store(0, Ordering::Relaxed);
+    }
+    if REANCHOR_COUNT.fetch_add(1, Ordering::Relaxed) >= REANCHOR_MAX {
+        return;
+    }
+    tracing::info!(
+        from_y = pos.1,
+        to_y = y,
+        "overlay pill moved off the taskbar button; put back"
+    );
+    suppress_persistence();
+    let _ = w.set_position(PhysicalPosition::new(x, y));
+    let _ = app.emit_to(
+        OVERLAY,
+        "overlay://anchor",
+        serde_json::json!({ "x": ax, "y": ay }),
+    );
 }
 
 /// Top-left of the card for the overlay's default centered-near-the-bottom
@@ -1418,6 +1481,16 @@ mod tests {
         let ((x, _), (ax, _)) = anchored_geometry(area, &anchor(1900), 400);
         assert_eq!(x, 1520);
         assert_eq!(ax, 380.0);
+    }
+
+    #[test]
+    fn a_window_pushed_into_the_work_area_is_off_its_anchor() {
+        // 668 px tall window anchored at y 838 on a 1152 px work area; Windows
+        // moved it up to y 484 so it fit.
+        assert!(off_anchor((662, 484), (662, 838)));
+        // Rounding of our own moves is not a move away.
+        assert!(!off_anchor((662, 840), (662, 838)));
+        assert!(!off_anchor((663, 838), (662, 838)));
     }
 
     #[test]
