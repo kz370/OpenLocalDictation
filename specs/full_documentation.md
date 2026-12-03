@@ -1,4 +1,4 @@
-# Full Documentation — Open Local Dictation v0.1.0
+# Full Documentation — Open Local Dictation v0.2.0
 
 Index: [architecture_overview.md](./architecture_overview.md) · [api_reference.md](./api_reference.md) ·
 [catalog.txt](./catalog.txt) · [relationships.txt](./relationships.txt) · [data_models.txt](./data_models.txt) ·

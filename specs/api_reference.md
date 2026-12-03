@@ -1,4 +1,4 @@
-# API Reference — Tauri IPC (Open Local Dictation v0.1.0)
+# API Reference — Tauri IPC (Open Local Dictation v0.2.0)
 
 Frontend wrappers live in `src/ipc.ts` (`ipc.*` for commands, `on()` for events). Every command that
 can fail returns `Result<T, AppError>`; errors reach the UI as `{ code, detail }` (see §4).

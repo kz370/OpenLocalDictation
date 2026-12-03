@@ -1,6 +1,6 @@
 [package]
 name = "local-dictation"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tiny local dictation: Whisper speech-to-text typed into any application"
 license = "GPL-3.0-only"
 repository = "https://github.com/kz370/Open-Local-Ai-Assistant"

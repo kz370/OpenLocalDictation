@@ -1,4 +1,4 @@
-# Developer Guide — Open Local Dictation v0.1.0
+# Developer Guide — Open Local Dictation v0.2.0
 
 ## 1. Prerequisites
 * Windows 10/11 x64, WebView2 runtime.
