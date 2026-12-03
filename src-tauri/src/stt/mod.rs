@@ -60,6 +60,9 @@ pub struct SttService {
 /// Minimum audio length worth transcribing (models hallucinate on near-silence).
 pub const MIN_AUDIO_MS: u64 = 350;
 
+/// Shortest utterance (0.5 s at 16 kHz) whose language is worth detecting.
+const MIN_DETECT_SAMPLES: usize = 8_000;
+
 /// "auto" lets Whisper detect the language; anything else is a language code.
 pub fn whisper_language(setting: &str) -> String {
     match setting.trim() {
@@ -166,11 +169,11 @@ impl SttService {
         Ok(())
     }
 
-    /// The language identifier, built from the smallest Whisper on first use.
+    /// The language identifier, built from `detector_whisper` on first use.
     fn language_id(&self, settings: &Settings) -> AppResult<Arc<LanguageId>> {
         let whisper = self
             .store
-            .smallest_whisper()
+            .detector_whisper()
             .ok_or_else(|| AppError::Stt(engine::NEEDS_WHISPER.into()))?;
         let mut guard = self.lid.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((dir, lid)) = guard.as_ref() {
@@ -184,7 +187,7 @@ impl SttService {
                 whisper.name
             ))
         })?;
-        // A small Whisper's single encoder pass is quick on the CPU; the GPU is
+        // This Whisper's single encoder pass is quick on the CPU; the GPU is
         // used only when the take's models run there too.
         let provider = if settings.device == "cpu" {
             "cpu"
@@ -219,21 +222,30 @@ impl SttService {
         samples: &[f32],
     ) -> AppResult<(String, String)> {
         let started = Instant::now();
+        let mut heard = String::new();
         let language = match previous {
-            // Under a second Whisper guesses; keep the language of the last one.
-            Some(p) if samples.len() < 16_000 => p.to_string(),
+            // Under half a second there is too little to tell; keep the
+            // language of the last one.
+            Some(p) if samples.len() < MIN_DETECT_SAMPLES => p.to_string(),
             _ => {
-                let heard = self.language_id(settings)?.identify(samples);
+                heard = self.language_id(settings)?.identify(samples);
                 engine::choose_language(&heard, languages, previous).to_string()
             }
         };
         let detected_ms = started.elapsed().as_millis() as u64;
+        // Which language and how long, never what was said.
+        tracing::info!(
+            language = %language,
+            heard = %heard,
+            audio_ms = samples.len() as u64 / 16,
+            detect_ms = detected_ms,
+            "mixed utterance language"
+        );
         let text = self.with_model_in(settings, settings.model_for(&language), &language, |r| {
             r.transcribe(samples)
         })?;
         tracing::debug!(
             language = %language,
-            detect_ms = detected_ms,
             total_ms = started.elapsed().as_millis() as u64,
             "mixed utterance decoded"
         );

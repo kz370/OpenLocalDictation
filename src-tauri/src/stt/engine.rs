@@ -428,7 +428,7 @@ pub fn create(files: &ModelFiles, opts: &EngineOptions) -> AppResult<Recognizer>
 }
 
 pub const NEEDS_WHISPER: &str =
-    "mixed languages need a Whisper model to tell the languages apart; download Whisper tiny in Settings";
+    "mixed languages need a Whisper model to tell the languages apart; download Whisper small in Settings";
 
 /// Whisper's spoken language identification: one encoder pass and one decoder
 /// step, far cheaper than a transcription.
@@ -456,7 +456,7 @@ impl LanguageId {
             .map(LanguageId)
             .ok_or_else(|| {
                 AppError::Stt(
-                    "the language detector (a Whisper model) could not be loaded; download Whisper tiny again in Settings".into(),
+                    "the language detector (a Whisper model) could not be loaded; download Whisper small again in Settings".into(),
                 )
             })
     }
@@ -490,9 +490,11 @@ const RELATED: &[&[&str]] = &[
 ];
 
 /// Picks which of `candidates` an utterance is in, from what Whisper heard:
-/// the heard language when the user speaks it, else a related one they speak,
-/// else `fallback` (the previous utterance's language) when there is one,
-/// else the first candidate.
+/// the heard language when the user speaks it, else a related one they speak.
+/// A guess matching neither is nearly never English, which Whisper names
+/// reliably, so it goes to another of the user's languages: `fallback` (the
+/// previous utterance's) if that is not English, else the first that is not.
+/// With nothing heard at all: `fallback`, else the first candidate.
 pub fn choose_language<'a>(
     heard: &str,
     candidates: &'a [String],
@@ -506,10 +508,18 @@ pub fn choose_language<'a>(
             return c;
         }
     }
-    fallback
-        .filter(|f| candidates.iter().any(|c| c == f))
-        .or(candidates.first().map(|c| c.as_str()))
-        .unwrap_or("")
+    let fallback = fallback.and_then(|f| candidates.iter().find(|c| *c == f));
+    let other = (!heard.is_empty())
+        .then(|| {
+            fallback
+                .filter(|f| *f != "en")
+                .or_else(|| candidates.iter().find(|c| *c != "en"))
+        })
+        .flatten();
+    other
+        .or(fallback)
+        .or(candidates.first())
+        .map_or("", |c| c.as_str())
 }
 
 #[cfg(test)]
@@ -652,10 +662,14 @@ mod tests {
         // Arabic heard as Persian or Urdu is still Arabic.
         assert_eq!(choose_language("fa", &langs, None), "ar");
         assert_eq!(choose_language("ur", &langs, Some("en")), "ar");
-        // Unrelated: the previous utterance's language, else the first one.
-        assert_eq!(choose_language("ko", &langs, Some("ar")), "ar");
-        assert_eq!(choose_language("ko", &langs, None), "en");
+        // Arabic heard as something unrelated is not taken for English.
+        assert_eq!(choose_language("tr", &langs, None), "ar");
+        assert_eq!(choose_language("pt", &langs, Some("en")), "ar");
+        let three = vec!["en".to_string(), "ar".to_string(), "de".to_string()];
+        assert_eq!(choose_language("tr", &three, Some("de")), "de");
+        assert_eq!(choose_language("tr", &three, Some("en")), "ar");
         assert_eq!(choose_language("", &langs, Some("de")), "en");
+        assert_eq!(choose_language("", &langs, Some("ar")), "ar");
         assert_eq!(choose_language("ar", &[], None), "");
     }
 

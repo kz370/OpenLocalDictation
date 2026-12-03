@@ -396,9 +396,26 @@ impl ModelStore {
         out
     }
 
+    /// A catalog model's folder that was once listed as the user's own model
+    /// (`custom:<folder>`) is that catalog model now; any other id is kept.
+    pub fn canonical_id(&self, id: &str) -> String {
+        if let Some(dir) = id.strip_prefix("custom:") {
+            let dir = Path::new(dir);
+            if let Some(m) = CATALOG
+                .iter()
+                .find(|m| self.installed_dir(m.id).as_deref() == Some(dir))
+            {
+                return m.id.into();
+            }
+        }
+        id.into()
+    }
+
     /// The chosen model when present, otherwise the best one available: the
     /// largest installed catalog model, then any custom model.
     pub fn resolve(&self, chosen: &str) -> Option<Resolved> {
+        let chosen = self.canonical_id(chosen);
+        let chosen = chosen.as_str();
         if let Some((m, dir)) = find(chosen).and_then(|m| Some((m, self.installed_dir(m.id)?))) {
             return Some(Resolved {
                 id: m.id.into(),
@@ -436,14 +453,16 @@ impl ModelStore {
         })
     }
 
-    /// The smallest Whisper there is (catalog sizes first, then a custom
-    /// Whisper folder): it tells mixed-language dictation which language an
-    /// utterance is in, and only its encoder and one decoder step run.
-    pub fn smallest_whisper(&self) -> Option<Resolved> {
-        if let Some(m) = CATALOG
-            .iter()
-            .filter(|m| m.kind == "Whisper")
-            .find(|m| self.is_installed(m.id))
+    /// The Whisper that tells mixed-language dictation which language an
+    /// utterance is in (only its encoder and one decoder step run): small,
+    /// else base, else tiny, else a custom Whisper folder. Tiny often takes
+    /// Arabic for Turkish, Romanian or Portuguese, and large-v3 turbo gives
+    /// the identifier no answer at all.
+    pub fn detector_whisper(&self) -> Option<Resolved> {
+        if let Some(m) = ["whisper-small", "whisper-base", "whisper-tiny"]
+            .into_iter()
+            .filter(|id| self.is_installed(id))
+            .find_map(find)
         {
             return Some(Resolved {
                 id: m.id.into(),
@@ -708,10 +727,10 @@ mod tests {
     }
 
     #[test]
-    fn parakeet_is_not_the_default_and_the_smallest_whisper_detects() {
+    fn parakeet_is_not_the_default_and_whisper_small_detects() {
         let dir = tempfile::tempdir().unwrap();
         let store = ModelStore::new(dir.path().to_path_buf());
-        assert!(store.smallest_whisper().is_none());
+        assert!(store.detector_whisper().is_none());
         for id in ["whisper-small", "whisper-base", "parakeet-tdt-v3"] {
             std::fs::create_dir_all(store.model_dir(id)).unwrap();
             std::fs::write(store.model_dir(id).join(COMPLETE_MARKER), b"1").unwrap();
@@ -721,7 +740,7 @@ mod tests {
             store.resolve("parakeet-tdt-v3").unwrap().id,
             "parakeet-tdt-v3"
         );
-        assert_eq!(store.smallest_whisper().unwrap().id, "whisper-base");
+        assert_eq!(store.detector_whisper().unwrap().id, "whisper-small");
         // A Parakeet folder another app put there counts as installed.
         let d = store.model_dir("parakeet-tdt-v3");
         std::fs::remove_file(d.join(COMPLETE_MARKER)).unwrap();
@@ -735,6 +754,24 @@ mod tests {
             std::fs::write(d.join(f), b"x").unwrap();
         }
         assert!(store.is_installed("parakeet-tdt-v3"));
+    }
+
+    #[test]
+    fn an_old_custom_id_of_a_catalog_folder_still_means_that_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path().to_path_buf());
+        for id in ["whisper-small", "moonshine-base-ar"] {
+            std::fs::create_dir_all(store.model_dir(id)).unwrap();
+            std::fs::write(store.model_dir(id).join(COMPLETE_MARKER), b"1").unwrap();
+        }
+        let old = format!("custom:{}", store.model_dir("moonshine-base-ar").display());
+        assert_eq!(store.canonical_id(&old), "moonshine-base-ar");
+        assert_eq!(store.resolve(&old).unwrap().id, "moonshine-base-ar");
+        assert_eq!(
+            store.canonical_id("custom:C:/elsewhere"),
+            "custom:C:/elsewhere"
+        );
+        assert_eq!(store.canonical_id(""), "");
     }
 
     #[test]

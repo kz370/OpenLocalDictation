@@ -197,6 +197,20 @@ impl Settings {
         }
     }
 
+    /// Rewrites every stored model id with `canonical` (see
+    /// `ModelStore::canonical_id`); `sanitize` then drops what became double.
+    pub fn rename_models(&mut self, canonical: impl Fn(&str) -> String) {
+        self.model = canonical(&self.model);
+        for id in self
+            .language_models
+            .values_mut()
+            .chain(self.auto_load_models.iter_mut().flatten())
+            .chain(self.hidden_models.iter_mut())
+        {
+            *id = canonical(id);
+        }
+    }
+
     /// Clamps values into sane ranges; applied on every load and save.
     pub fn sanitize(&mut self) {
         self.device = pick(&self.device, &["gpu", "cpu"], "gpu");
@@ -350,6 +364,23 @@ mod tests {
         assert_eq!(s.effective_model(), "whisper-base");
         s.language = "auto".into();
         assert_eq!(s.effective_model(), "whisper-base");
+    }
+
+    #[test]
+    fn renaming_models_covers_every_list_and_drops_doubles() {
+        let mut s = Settings {
+            model: "old".into(),
+            auto_load_models: Some(vec!["new".into(), "old".into()]),
+            hidden_models: vec!["old".into()],
+            ..Settings::default()
+        };
+        s.language_models.insert("ar".into(), "old".into());
+        s.rename_models(|id| if id == "old" { "new".into() } else { id.into() });
+        s.sanitize();
+        assert_eq!(s.model, "new");
+        assert_eq!(s.model_for("ar"), "new");
+        assert_eq!(s.auto_load_models, Some(vec!["new".to_string()]));
+        assert_eq!(s.hidden_models, vec!["new"]);
     }
 
     #[test]

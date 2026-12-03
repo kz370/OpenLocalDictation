@@ -199,6 +199,14 @@ fn init_state(app: &AppHandle) -> Result<AppState, Box<dyn std::error::Error>> {
         models_root,
         own_models.join("vad"),
     ));
+    // Ids saved before a model joined the catalog still point at its folder.
+    let mut renamed = settings.get();
+    renamed.rename_models(|id| models.canonical_id(id));
+    if renamed != settings.get() {
+        if let Err(e) = settings.update(|s| s.rename_models(|id| models.canonical_id(id))) {
+            tracing::warn!(error = %e, "could not update old model ids in the settings");
+        }
+    }
     models.set_user_dirs(
         settings
             .get()

@@ -3,7 +3,7 @@ flowchart LR
   CAP -->|Level + spectrum| OVL[Overlay meter]
   CAP -->|Samples| VAD[Silero VAD]
   VAD -->|utterance| WRK[Worker: Whisper transcribe]
-  VAD -->|utterance, language mix| LID[LanguageId: smallest Whisper]
+  VAD -->|utterance, language mix| LID[LanguageId: detector Whisper (small first)]
   LID -->|choose_language| ROUTE[Model for that language]
   ROUTE --> CLEAN
   WRK --> CLEAN[clean_transcript]

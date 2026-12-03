@@ -279,7 +279,7 @@ fn create_vad(
         silero_vad: sherpa_onnx::SileroVadModelConfig {
             model: Some(path.to_string_lossy().to_string()),
             threshold: settings.vad_threshold,
-            min_silence_duration: settings.silence_ms as f32 / 1000.0,
+            min_silence_duration: pause_ms(settings) as f32 / 1000.0,
             min_speech_duration: 0.25,
             window_size: VAD_WINDOW as i32,
             max_speech_duration: 20.0,
@@ -293,6 +293,17 @@ fn create_vad(
     };
     sherpa_onnx::VoiceActivityDetector::create(&config, 60.0)
 }
+
+/// Silence that ends an utterance. A mixed take cuts at shorter pauses, since
+/// that is where the speaker changes language and only whole utterances get one.
+fn pause_ms(settings: &crate::settings::Settings) -> u32 {
+    match settings.mix_candidates() {
+        Some(_) => settings.silence_ms.min(MIX_PAUSE_MS),
+        None => settings.silence_ms,
+    }
+}
+
+const MIX_PAUSE_MS: u32 = 400;
 
 /// Watches how long the microphone has heard nothing and ends the session
 /// when the configured limit is reached.
@@ -542,6 +553,17 @@ mod tests {
         append(&mut t, "hello");
         append(&mut t, "world");
         assert_eq!(t, "hello world");
+    }
+
+    #[test]
+    fn mixed_takes_cut_at_shorter_pauses() {
+        let mut s = crate::settings::Settings::default();
+        assert_eq!(pause_ms(&s), 800);
+        s.language = "mix".into();
+        s.mix_languages = vec!["en".into(), "ar".into()];
+        assert_eq!(pause_ms(&s), 400);
+        s.silence_ms = 300;
+        assert_eq!(pause_ms(&s), 300);
     }
 
     #[test]

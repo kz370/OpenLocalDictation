@@ -228,7 +228,7 @@ export function LanguagesPage({ settings, update }: { settings: Settings; update
         <Row
           label="Mixed languages"
           icon={<Shuffle size={16} />}
-          hint="For Mixed: each phrase (split where you pause) is matched to one of these languages and written by that language's model below. Telling them apart uses your smallest Whisper model, so keep Whisper tiny installed."
+          hint="For Mixed: each phrase (split where you pause) is matched to one of these languages and written by that language's model below. Telling them apart uses Whisper small (or base, or tiny, which hear Arabic less well), so keep Whisper small installed."
         >
           <MixLanguages chosen={settings.mixLanguages ?? []} onChange={(v) => update((d) => void (d.mixLanguages = v))} />
         </Row>
