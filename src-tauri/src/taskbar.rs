@@ -1539,6 +1539,34 @@ mod imp {
         SHARED.lock().unwrap_or_else(|p| p.into_inner()).anchor = Some(geom.anchor);
     }
 
+    fn rects_overlap(a: RECT, b: RECT) -> bool {
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    }
+
+    /// Whether any visible sibling above `w` overlaps it. Checking only
+    /// `GW_CHILD != w` fights unrelated taskbar widgets elsewhere on the
+    /// taskbar for `HWND_TOP`, making them blink.
+    fn covered_by_sibling(w: HWND) -> bool {
+        let Some(wr) = rect_of(w) else { return false };
+        let mut cur = w;
+        // SAFETY: walks siblings above our own window handle.
+        for _ in 0..128 {
+            let Ok(prev) = (unsafe { GetWindow(cur, GW_HWNDPREV) }) else {
+                break;
+            };
+            if prev.0.is_null() {
+                break;
+            }
+            if unsafe { IsWindowVisible(prev) }.as_bool()
+                && rect_of(prev).is_some_and(|sr| rects_overlap(wr, sr))
+            {
+                return true;
+            }
+            cur = prev;
+        }
+        false
+    }
+
     /// Re-places the button, or notices that it lost its taskbar.
     fn reposition(ctl: HWND) {
         let widget = L.with(|l| l.widget.get());
@@ -1563,10 +1591,12 @@ mod imp {
             Ok(g) => {
                 apply_geom(w, &g);
                 // The taskbar may have raised one of its own parts over the button.
-                // SAFETY: plain z-order query and move of our own window.
-                unsafe {
-                    let top = GetWindow(taskbar.unwrap_or_default(), GW_CHILD).unwrap_or_default();
-                    if top != w {
+                // Only raise it back when a visible sibling actually overlaps it,
+                // so unrelated widgets elsewhere on the taskbar do not trade
+                // HWND_TOP with us.
+                if covered_by_sibling(w) {
+                    // SAFETY: raises our own window without activating it.
+                    unsafe {
                         let _ = SetWindowPos(
                             w,
                             Some(HWND_TOP),
@@ -1920,9 +1950,10 @@ mod imp {
                     LRESULT(0)
                 }
                 WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                    L.with(|l| l.light.set(system_uses_light_theme()));
+                    let light = system_uses_light_theme();
+                    let theme_changed = L.with(|l| l.light.replace(light) != light);
                     let widget = L.with(|l| l.widget.get());
-                    if widget != 0 {
+                    if widget != 0 && (theme_changed || msg != WM_SETTINGCHANGE) {
                         redraw(hwnd(widget));
                     }
                     reposition(h);
@@ -2133,6 +2164,37 @@ mod imp {
             assert_ne!(cursor_from_cur(GRAB_CUR), 0);
             assert_ne!(cursor_from_cur(GRABBING_CUR), 0);
             assert_eq!(cursor_from_cur(&[0, 0, 2, 0, 5, 0]), 0);
+        }
+
+        #[test]
+        fn detects_only_overlapping_sibling_rects() {
+            let button = RECT {
+                left: 979,
+                top: 1160,
+                right: 1061,
+                bottom: 1192,
+            };
+            let other_widget = RECT {
+                left: 1220,
+                top: 1152,
+                right: 1534,
+                bottom: 1200,
+            };
+            let touching = RECT {
+                left: 1061,
+                top: 1152,
+                right: 1100,
+                bottom: 1200,
+            };
+            let taskbar_bridge = RECT {
+                left: 0,
+                top: 1152,
+                right: 1920,
+                bottom: 1200,
+            };
+            assert!(!rects_overlap(button, other_widget));
+            assert!(!rects_overlap(button, touching));
+            assert!(rects_overlap(button, taskbar_bridge));
         }
     }
 }
