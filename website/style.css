@@ -9,7 +9,7 @@
   --accent-ink: #04211e;
   --accent-soft: #15332f;
   --radius: 16px;
-  --max: 1120px;
+  --max: 1180px;
   /* names read by more-projects/more-projects.js */
   --surface: var(--card);
   --fg: var(--text);
@@ -46,18 +46,20 @@ section.alt { background: var(--bg-2); border-block: 1px solid var(--line); }
 
 /* Header */
 .top {
-  position: sticky; top: 0; z-index: 10;
-  background: rgba(11, 16, 17, 0.82);
-  backdrop-filter: blur(10px);
+  position: sticky; top: 0; z-index: 50;
+  background: rgba(11, 16, 17, 0.84);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   border-bottom: 1px solid var(--line);
 }
-.top .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); }
-.brand img { width: 28px; height: 28px; border-radius: 8px; }
-.top nav { display: flex; gap: 22px; margin-left: auto; font-size: 15px; }
-.top nav a { color: var(--muted); }
-.top nav a:hover { color: var(--text); text-decoration: none; }
-.top nav { align-items: center; }
+.top .wrap { display: flex; align-items: center; gap: 20px; height: 64px; width: min(100% - 48px, var(--max)); padding: 0; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 650; letter-spacing: -0.015em; color: var(--text); text-decoration: none; white-space: nowrap; }
+.brand:hover { color: var(--text); text-decoration: none; }
+.brand img { width: 28px; height: 28px; border-radius: 7px; flex: none; }
+.top nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.top nav a { padding: 7px 10px; border-radius: 7px; font-size: 14px; font-weight: 500; line-height: 1.4; color: var(--muted); text-decoration: none; white-space: nowrap; transition: color 0.16s ease, background-color 0.16s ease; }
+.top nav a:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); text-decoration: none; }
+.top .nav-cta { height: 36px; padding: 0 14px; border-radius: 9px; font-size: 14px; font-weight: 600; gap: 7px; white-space: nowrap; }
 
 /* Buttons */
 .btn {
@@ -154,4 +156,5 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 28px; justify-content: 
   .g3, .steps, .tabs, .g2 { grid-template-columns: 1fr; }
   .states { grid-template-columns: repeat(4, 1fr); }
   .top nav { display: none; }
+  .top .nav-cta { margin-left: auto; }
 }
