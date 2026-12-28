@@ -22,9 +22,21 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Stage the site
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp index.html _site/
+          cp -r website _site/
+          touch _site/.nojekyll
+          grep -oE '(href|src|content)="website/[^"]+"' index.html \
+            | sed -E 's/^[a-z]+="//; s/"$//' | sort -u \
+            | while read -r f; do
+                [ -f "_site/$f" ] || { echo "::error::index.html references $f, which is not in the repository."; exit 1; }
+              done
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: website
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v4
