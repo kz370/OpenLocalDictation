@@ -59,9 +59,9 @@ section.alt { background: var(--bg-2); border-block: 1px solid var(--line); }
 .top nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .top nav a { padding: 7px 10px; border-radius: 7px; font-size: 14px; font-weight: 500; line-height: 1.4; color: var(--muted); text-decoration: none; white-space: nowrap; transition: color 0.16s ease, background-color 0.16s ease; }
 .top nav a:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); text-decoration: none; }
-.top .nav-gh { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-size: 14px; font-weight: 500; line-height: 1.4; text-decoration: none; white-space: nowrap; transition: color 0.16s ease, background-color 0.16s ease; }
+.top .nav-gh { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text); text-decoration: none; transition: color 0.16s ease, background-color 0.16s ease; }
 .top .nav-gh:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); text-decoration: none; }
-.top .nav-gh svg { width: 16px; height: 16px; flex: none; }
+.top .nav-gh svg { width: 20px; height: 20px; flex: none; }
 
 /* Buttons */
 .btn {
